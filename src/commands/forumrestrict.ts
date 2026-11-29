@@ -52,7 +52,7 @@ export const forumRestrictCommand: BotCommand = {
     await i.deferReply({ flags: ephemeral });
 
     if (sub === "setup") {
-      if (!i.memberPermissions.has(P.Administrator)) {
+      if (!i.memberPermissions?.has(P.Administrator)) {
         await i.editReply("Only administrators can configure the restricted forums.");
         return;
       }
