@@ -1,8 +1,9 @@
 import {
-  ChannelType, Events, PermissionFlagsBits as P,
+  ChannelType, EmbedBuilder, Events, PermissionFlagsBits as P,
   type Client, type Guild, type GuildForumChannel, type GuildMember,
 } from "discord.js";
 import { readJson, updateJson } from "../storage/json-store.js";
+import { sendLog } from "../lib/logging.js";
 
 type PermissionState = boolean | null;
 interface ForumSnapshot {
@@ -227,6 +228,20 @@ async function sweep(client: Client): Promise<void> {
       try {
         await restoreRecorded(guild, record);
         console.log("[forumrestrict] Expired:", guildId, userId);
+        const user = await client.users.fetch(userId).catch(() => null);
+        await user?.send({
+          content: "Your temporary Game Ideas and Bug Reports forum restriction in **" + guild.name +
+            "** has expired. You may post and reply again, subject to normal forum rules.",
+          allowedMentions: { parse: [] },
+        }).catch(() => undefined);
+        await sendLog(guild, "moderation", new EmbedBuilder().setColor(0x76a889)
+          .setTitle("Forum restriction expired")
+          .addFields(
+            { name: "Member", value: "<@" + userId + "> (" + userId + ")" },
+            { name: "Original moderator", value: "<@" + record.moderatorId + ">" },
+            { name: "Reason", value: record.reason.slice(0, 1000) },
+            { name: "Expired", value: "<t:" + Math.floor(record.expiresAt / 1000) + ":F>" },
+          ).setTimestamp()).catch(error => console.error("[forumrestrict] Expiry log failed:", error));
       } catch (error) {
         console.error("[forumrestrict] Expiry failed, will retry:", guildId, userId, error);
       } finally {
