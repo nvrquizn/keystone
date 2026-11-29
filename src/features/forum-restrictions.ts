@@ -1,6 +1,6 @@
 import {
   ChannelType, EmbedBuilder, Events, PermissionFlagsBits as P,
-  type Client, type Guild, type GuildForumChannel, type GuildMember,
+  type Client, type Guild, type ForumChannel, type GuildMember,
 } from "discord.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 import { sendLog } from "../lib/logging.js";
@@ -44,7 +44,7 @@ function flag(overwrite: { allow: { has(flag: bigint): boolean }, deny: { has(fl
   return overwrite?.allow.has(bit) ? true : overwrite?.deny.has(bit) ? false : null;
 }
 
-async function forum(guild: Guild, channelId: string): Promise<GuildForumChannel> {
+async function forum(guild: Guild, channelId: string): Promise<ForumChannel> {
   const channel = await guild.channels.fetch(channelId);
   if (!channel || channel.type !== ChannelType.GuildForum) {
     throw new Error("Configured forum " + channelId + " is unavailable or no longer a forum.");
