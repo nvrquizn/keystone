@@ -1,3 +1,4 @@
+import { recordAction } from "../features/moderation-workflow.js";
 import { PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { requireStaff } from "../lib/permissions.js";
@@ -5,7 +6,7 @@ import { addModNote, getModNotes, removeModNote } from "../features/modnotes.js"
 
 export const notesCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("notes").setDescription("Manage private staff notes.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addSubcommand(s => s.setName("add").setDescription("Add a note")
       .addUserOption(o => o.setName("user").setDescription("Member").setRequired(true))
       .addStringOption(o => o.setName("note").setDescription("Note").setRequired(true).setMaxLength(1000)))
@@ -19,6 +20,7 @@ export const notesCommand: BotCommand = {
     if (sub === "add") {
       const user = interaction.options.getUser("user", true);
       const note = await addModNote(interaction.guild.id, user.id, interaction.user.id, interaction.options.getString("note", true), "note");
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"note",reason:note.text,outcome:"succeeded",linkedCase:note.id});
       await interaction.reply({ content: `Note added with ID \`${note.id}\`.`, ephemeral: true });
     } else if (sub === "list") {
       const user = interaction.options.getUser("user", true);
@@ -26,8 +28,10 @@ export const notesCommand: BotCommand = {
       const text = notes.length ? notes.slice(-20).map(n => `\`${n.id}\` **${n.kind}** — <@${n.moderatorId}> — <t:${Math.floor(n.createdAt / 1000)}:R>\n${n.text}`).join("\n\n") : "No notes recorded.";
       await interaction.reply({ content: `**Records for ${user.tag}**\n${text}`, ephemeral: true });
     } else {
-      const removed = await removeModNote(interaction.guild.id, interaction.options.getString("id", true));
-      await interaction.reply({ content: removed ? "Note removed." : "No note with that ID was found.", ephemeral: true });
+      const id=interaction.options.getString("id",true);
+      const removed = await removeModNote(interaction.guild.id,id);
+      if(removed)await recordAction(interaction.guild.id,{actorId:interaction.user.id,action:"note.remove",reason:id,outcome:"succeeded"});
+      await interaction.reply({ content: removed ? "Note removed." : "No removable staff note with that ID was found. Use /unwarn for warnings.", ephemeral: true });
     }
   },
 };
