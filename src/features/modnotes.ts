@@ -19,7 +19,7 @@ export async function removeModNote(guildId: string, noteId: string): Promise<bo
   let removed = false;
   await updateJson<ModNotesFile>("modnotes", DEFAULT_MODNOTES, data => {
     const notes = data.guilds[guildId] ?? [];
-    const next = notes.filter(n => n.id !== noteId);
+    const next = notes.filter(n => n.id !== noteId || n.kind === "warning" || /^Revoked warning [^\s.]+\. Reason:/.test(n.text));
     removed = next.length !== notes.length;
     data.guilds[guildId] = next;
   });
