@@ -1,3 +1,4 @@
+import { getPolicy } from "../lib/permissions.js";
 import {
   ActionRowBuilder,
   EmbedBuilder,
@@ -14,7 +15,8 @@ export const SELFROLE_MENU_ID = "keystone:selfroles";
 
 export async function buildSelfRolePanel(guild: Guild): Promise<{ embeds: EmbedBuilder[]; components: ActionRowBuilder<StringSelectMenuBuilder>[] }> {
   const settings = await getGuildSettings(guild.id);
-  const roles = settings.selfRoles
+  const policy = await getPolicy(guild.id);
+  const roles = settings.selfRoles.filter(id => !policy.roles[id] && policy.warningRoleId !== id)
     .map(id => guild.roles.cache.get(id))
     .filter((role): role is NonNullable<typeof role> => Boolean(role))
     .slice(0, 25);
@@ -46,7 +48,8 @@ export function registerSelfRoleInteractions(client: Client): void {
     if (!interaction.isStringSelectMenu() || interaction.customId !== SELFROLE_MENU_ID || !interaction.inCachedGuild()) return;
     const member = interaction.member as GuildMember;
     const settings = await getGuildSettings(interaction.guild.id);
-    const configured = new Set(settings.selfRoles);
+    const policy = await getPolicy(interaction.guild.id);
+    const configured = new Set(settings.selfRoles.filter(id => !policy.roles[id] && policy.warningRoleId !== id));
     const selected = new Set(interaction.values.filter(id => configured.has(id)));
 
     const add = [...selected].filter(id => !member.roles.cache.has(id));
