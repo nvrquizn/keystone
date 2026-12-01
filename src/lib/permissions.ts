@@ -21,7 +21,7 @@ export async function hasScope(interaction: ChatInputCommandInteraction, scope: 
   const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
   if (member.id === interaction.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)) return true;
   const policy = await getPolicy(interaction.guild.id);
-  if (scope === "moderation.all" && !policy.configured) return member.permissions.has(PermissionFlagsBits.ModerateMembers);
+  if ((scope === "moderation.all" || scope === "availability.self") && !policy.configured && member.permissions.has(PermissionFlagsBits.ModerateMembers)) return true;
   return member.roles.cache.some(role => policy.roles[role.id]?.includes(scope) ||
     (scope === "availability.self" && policy.roles[role.id]?.includes("moderation.all")));
 }
@@ -32,8 +32,11 @@ export async function requireStaff(interaction: ChatInputCommandInteraction): Pr
   return false;
 }
 export async function requireOwner(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (interaction.inCachedGuild() && interaction.user.id === interaction.guild.ownerId) return true;
-  await interaction.reply({ content: "Only the server owner may change this security configuration.", ephemeral: true });
+  if (interaction.inCachedGuild()) {
+    const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+    if (actor.id === interaction.guild.ownerId || actor.permissions.has(PermissionFlagsBits.Administrator)) return true;
+  }
+  await interaction.reply({ content: "Only the server owner or administrators may change this security configuration.", ephemeral: true });
   return false;
 }
 export async function canTarget(interaction: ChatInputCommandInteraction, userId: string): Promise<boolean> {
