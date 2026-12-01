@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 
-export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self";
+export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self" | "appeals.review" | "appeals.resolve" | "appeals.manage";
 export interface Policy { roles: Record<string, Scope[]>; configured?: boolean; warningRoleId?: string; }
 type Policies = { guilds: Record<string, Policy> };
 const empty: Policies = { guilds: {} };
