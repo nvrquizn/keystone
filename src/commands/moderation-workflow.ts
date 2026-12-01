@@ -94,7 +94,7 @@ export const historyCommand:BotCommand={
   const type=i.options.getString("type")?.toLowerCase(), status=i.options.getString("status");
   const notes=await getModNotes(i.guild.id,id), active=new Set(activeWarnings(notes).map(n=>n.id));
   const audit=await getAudit(i.guild.id);
-  const rows=notes.filter(n=>!audit.some(a=>a.linkedCase===n.id&&a.targetId===id)).map(n=>{
+  const rows: {at:number;type:string;status:string;text:string}[]=notes.filter(n=>!audit.some(a=>a.linkedCase===n.id&&a.targetId===id)).map(n=>{
     const state=n.kind==="warning"?(active.has(n.id)?"active":notes.some(x=>x.kind==="note"&&x.text.startsWith("Revoked warning "+n.id+". Reason:"))?"revoked":"expired"):"recorded";
     return {at:n.createdAt,type:n.kind,status:state,text:new Date(n.createdAt).toISOString()+" | "+n.id+" | "+n.kind+" | "+state+" | staff "+n.moderatorId+" | "+n.text};
   });
