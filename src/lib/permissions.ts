@@ -1,13 +1,50 @@
 import { PermissionFlagsBits, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { readJson, updateJson } from "../storage/json-store.js";
 
+export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self";
+export interface Policy { roles: Record<string, Scope[]>; configured?: boolean; warningRoleId?: string; }
+type Policies = { guilds: Record<string, Policy> };
+const empty: Policies = { guilds: {} };
+export async function getPolicy(guildId: string): Promise<Policy> {
+  return (await readJson("command-permissions", empty)).guilds[guildId] ?? { roles: {} };
+}
+export async function changePolicy(guildId: string, fn: (policy: Policy) => void): Promise<void> {
+  await updateJson("command-permissions", empty, data => { fn(data.guilds[guildId] ??= { roles: {} }); });
+}
 export function isStaff(interaction: ChatInputCommandInteraction): boolean {
   if (!interaction.inCachedGuild()) return false;
   const member = interaction.member as GuildMember;
   return member.permissions.has(PermissionFlagsBits.ModerateMembers) || member.permissions.has(PermissionFlagsBits.Administrator);
 }
-
+export async function hasScope(interaction: ChatInputCommandInteraction, scope: Scope): Promise<boolean> {
+  if (!interaction.inCachedGuild()) return false;
+  const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+  if (member.id === interaction.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)) return true;
+  const policy = await getPolicy(interaction.guild.id);
+  if (scope === "moderation.all" && !policy.configured) return member.permissions.has(PermissionFlagsBits.ModerateMembers);
+  return member.roles.cache.some(role => policy.roles[role.id]?.includes(scope) ||
+    (scope === "availability.self" && policy.roles[role.id]?.includes("moderation.all")));
+}
 export async function requireStaff(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (isStaff(interaction)) return true;
+  const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict"]);
+  if (scoped.has(interaction.commandName) ? await hasScope(interaction, "moderation.all") : isStaff(interaction)) return true;
   await interaction.reply({ content: "You do not have permission to use this command.", ephemeral: true });
   return false;
+}
+export async function requireOwner(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  if (interaction.inCachedGuild() && interaction.user.id === interaction.guild.ownerId) return true;
+  await interaction.reply({ content: "Only the server owner may change this security configuration.", ephemeral: true });
+  return false;
+}
+export async function canTarget(interaction: ChatInputCommandInteraction, userId: string): Promise<boolean> {
+  if (!interaction.inCachedGuild()) return false;
+  const guild = interaction.guild;
+  if (userId === guild.ownerId || userId === interaction.user.id || userId === interaction.client.user.id) return false;
+  const actor = await guild.members.fetch({ user: interaction.user.id, force: true });
+  const target = await guild.members.fetch({ user: userId, force: true }).catch((error: unknown) => {
+    if ((error as {code?:number}).code === 10007) return null;
+    throw error;
+  });
+  if (!target) return true;
+  return !target.user.bot && (actor.id === guild.ownerId || actor.roles.highest.comparePositionTo(target.roles.highest) > 0);
 }
