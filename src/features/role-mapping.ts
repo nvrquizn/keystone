@@ -1,3 +1,4 @@
+import { getPolicy } from "../lib/permissions.js";
 import { Events, type Client, type GuildMember } from "discord.js";
 import { getGuildSettings } from "../storage/settings.js";
 
@@ -9,8 +10,10 @@ export async function syncRoleMappingsForMember(member: GuildMember): Promise<vo
   syncing.add(key);
   try {
     const settings = await getGuildSettings(member.guild.id);
+    const policy = await getPolicy(member.guild.id);
     const targets = new Map<string, typeof settings.roleMappings>();
     for (const mapping of settings.roleMappings) {
+      if (policy.roles[mapping.targetRoleId] || policy.warningRoleId === mapping.targetRoleId) continue;
       const list = targets.get(mapping.targetRoleId) ?? [];
       list.push(mapping);
       targets.set(mapping.targetRoleId, list);
