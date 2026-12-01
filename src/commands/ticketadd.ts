@@ -106,6 +106,9 @@ export const ticketAddCommand:
       return;
     }
 
+    if (channel.topic?.includes("privacy:owner-only") || channel.topic?.includes("status:closed")) {
+      await interaction.reply({content:"Members cannot be added to Owner Only or closed tickets.",ephemeral:true});return;
+    }
     const user =
       interaction.options.getUser(
         "user",
