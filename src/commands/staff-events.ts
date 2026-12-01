@@ -1,6 +1,6 @@
-import { AttachmentBuilder, ChannelType, Events, SlashCommandBuilder, type Client, type Guild } from "discord.js";
+import { AttachmentBuilder, ChannelType, Events, PermissionFlagsBits, SlashCommandBuilder, type Client, type Guild } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { hasScope } from "../lib/permissions.js";
+import { getPolicy, hasScope } from "../lib/permissions.js";
 import { recordAction } from "../features/moderation-workflow.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 
@@ -46,6 +46,66 @@ export const staffCommand:BotCommand={
   else await i.reply({...quiet,content:"Current staff absences ("+current.length+")",files:[new AttachmentBuilder(Buffer.from(body),{name:"staff-availability.txt"})]});
  }
 };
+
+// Public notices contain availability only, never the private leave note or return date.
+export function registerAvailabilityMentionNotices(client: Client): void {
+  const channelCooldown = new Map<string, number>();
+  const senderCooldown = new Map<string, number>();
+  const prune = (now: number) => {
+    for (const map of [channelCooldown, senderCooldown]) {
+      for (const [key, until] of map) if (until <= now) map.delete(key);
+    }
+  };
+  const timer = setInterval(() => prune(Date.now()), 60_000);
+  timer.unref();
+  client.on(Events.MessageCreate, async message => {
+    if (!message.guild || message.author.bot || message.webhookId || !message.mentions.users.size) return;
+    const guild = message.guild;
+    // Ignore role mentions, everyone/here, and implicit reply mentions.
+    const directIds = [...new Set([...message.content.matchAll(/<@!?(\d+)>/g)].map(m => m[1]!))]
+      .filter(id => id !== message.author.id && message.mentions.users.has(id));
+    if (!directIds.length) return;
+    const channelKey = guild.id + ":" + message.channelId;
+    const senderKey = channelKey + ":" + message.author.id;
+    const cooling = (now: number) => (channelCooldown.get(channelKey) ?? 0) > now ||
+      (senderCooldown.get(senderKey) ?? 0) > now;
+    if (cooling(Date.now())) return;
+    try {
+      const records = (await readJson("staff-availability", staffEmpty)).guilds[guild.id] ?? {};
+      const candidates = directIds.filter(id => {
+        const record = records[id];
+        return record && (!record.until || record.until > Date.now());
+      });
+      if (!candidates.length) return;
+      const policy = await getPolicy(guild.id);
+      const unavailable: string[] = [];
+      for (const id of candidates) {
+        const member = guild.members.cache.get(id) ?? await guild.members.fetch(id).catch(() => null);
+        if (!member || member.user.bot) continue;
+        const authorized = id === guild.ownerId ||
+          member.permissions.has(PermissionFlagsBits.Administrator) ||
+          (!policy.configured && member.permissions.has(PermissionFlagsBits.ModerateMembers)) ||
+          member.roles.cache.some(role => policy.roles[role.id]?.some(scope => scope === "availability.self" || scope === "moderation.all"));
+        if (authorized) unavailable.push(id);
+      }
+      if (!unavailable.length) return;
+      // Re-read before responding in case a staff member returned while the lookup was running.
+      const latest = (await readJson("staff-availability", staffEmpty)).guilds[guild.id] ?? {};
+      const active = unavailable.filter(id => latest[id] && (!latest[id].until || latest[id].until! > Date.now()));
+      const now = Date.now();
+      if (!active.length || cooling(now)) return;
+      channelCooldown.set(channelKey, now + 15_000);
+      senderCooldown.set(senderKey, now + 120_000);
+      const displayed = active.slice(0, 10).map(id => "<@" + id + ">").join(", ") + (active.length > 10 ? " and others" : "");
+      await message.reply({
+        content: displayed + (active.length === 1 ? " is" : " are") + " currently on leave and may be unable to respond. If you require assistance, please contact another available staff member or moderator.",
+        allowedMentions: { parse: [], repliedUser: false },
+      });
+    } catch (error) {
+      console.error("[staff availability notice]", error);
+    }
+  });
+}
 
 type EventStatus="proposed"|"approved"|"rejected"|"scheduled"|"announcing"|"announced"|"announcement-failed"|"cancelled"|"completed";
 type EventRecord={id:string;hostId:string;title:string;description:string;status:EventStatus;createdAt:number;scheduledAt?:number;channelId?:string;auto?:boolean;results?:string;decision?:string;announcementId?:string};
