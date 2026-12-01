@@ -290,9 +290,7 @@ export const warningsCommand:
       "View a member's warning history.",
     )
     .setDMPermission(false)
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ModerateMembers,
-    )
+    .setDefaultMemberPermissions(null)
     .addUserOption(option =>
       option
         .setName("user")
@@ -336,6 +334,7 @@ export const warningsCommand:
       await interaction.reply({
         content:
           "Keystone could not read modnotes.json.",
+        ephemeral: true,
       });
 
       return;
@@ -367,6 +366,7 @@ export const warningsCommand:
       await interaction.reply({
         content:
           `${user.tag} has no recorded warnings.`,
+        ephemeral: true,
       });
 
       return;
@@ -569,6 +569,7 @@ export const warningsCommand:
             lines.join("\n"),
             1950,
           ),
+        ephemeral: true,
 
       });
     }
