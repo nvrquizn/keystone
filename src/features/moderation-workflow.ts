@@ -8,12 +8,12 @@ import { readJson, updateJson } from "../storage/json-store.js";
 export interface AuditEntry {
   id: string; actorId: string; targetId?: string; action: string; reason: string;
   at: number; outcome: "succeeded" | "failed"; dmDelivered?: boolean;
-  incident?: string; linkedCase?: string;
+  incident?: string; linkedCase?: string; appealable?: boolean;
 }
 type AuditFile = { guilds: Record<string, AuditEntry[]> };
 const empty: AuditFile = { guilds: {} };
-export async function recordAction(guildId: string, entry: Omit<AuditEntry, "id" | "at">): Promise<AuditEntry> {
-  const item = { ...entry, id: crypto.randomUUID(), at: Date.now() };
+export async function recordAction(guildId: string, entry: Omit<AuditEntry, "id" | "at">, caseId = crypto.randomUUID()): Promise<AuditEntry> {
+  const item = { ...entry, id: caseId, at: Date.now() };
   await updateJson("staff-audit", empty, data => { (data.guilds[guildId] ??= []).push(item); });
   return item;
 }
