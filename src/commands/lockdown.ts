@@ -74,7 +74,7 @@ export const lockdownCommand:BotCommand={
   await i.deferReply({flags:MessageFlags.Ephemeral});
   try{
    const policy=await getPolicy(i.guildId);
-   const staffRole=(r:any)=>staff(r)||policy.roles[r.id]?.includes('moderation.all');
+   const staffRole=(r:any):boolean=>staff(r)||policy.roles[r.id]?.includes('moderation.all')===true;
    const locks=read();
    const targets=new Map<string,boolean>([[i.guildId,false]]);
    for(const o of ch.permissionOverwrites.cache.values()){
