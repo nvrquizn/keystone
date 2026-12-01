@@ -1,4 +1,4 @@
-import { registerEventWorker } from "./commands/staff-events.js";
+import { registerEventWorker, registerAvailabilityMentionNotices } from "./commands/staff-events.js";
 import { registerWarningWorker, getAudit } from "./features/moderation-workflow.js";
 import { hasScope } from "./lib/permissions.js";
 const moderationLocks = new Set<string>();
@@ -56,6 +56,7 @@ registerRoleMappings(client);
 registerReminderWorker(client);
 registerWarningWorker(client);
 registerEventWorker(client);
+registerAvailabilityMentionNotices(client);
 
 client.once(Events.ClientReady, readyClient => {
   readyClient.user.setActivity("FERAL", { type: ActivityType.Watching });
