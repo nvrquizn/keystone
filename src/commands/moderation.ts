@@ -35,6 +35,28 @@ async function sendStaffDM(
   return user.send(content).then(() => true).catch(() => false);
 }
 
+// A portal URL is optional until the authenticated appeals service is deployed.
+function appealPortalUrl(): string | null {
+  const raw=process.env.APPEAL_PORTAL_URL?.trim();
+  if (!raw || raw.length>350) return null;
+  try {
+    const url=new URL(raw);
+    return url.protocol==="https:" && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+async function sendBanNotice(user: import("discord.js").User, guildName:string, reason:string, appealable:boolean, caseId:string):Promise<boolean> {
+  const portal=appealable?appealPortalUrl():null;
+  const appealInstructions=appealable
+    ? portal ? "\n\n**Submit an appeal:** "+portal+"\nKeep your case ID for reference."
+      : "\n\nKeep this case ID for future appeal correspondence. The online appeals portal is not configured yet."
+    : "\n\nThis ban is marked as non-appealable.";
+  const content="**"+guildName+" — Ban Notice**\n\nA permanent server ban is being applied to your account.\n\n**Reason:** "+reason+"\n**Appealable:** "+(appealable?"Yes":"No")+"\n**Case ID:** `"+caseId+"`"+appealInstructions;
+  return user.send({content,allowedMentions:{parse:[]}}).then(()=>true).catch(()=>false);
+}
+async function sendBanFailureCorrection(user:import("discord.js").User,guildName:string,caseId:string):Promise<void>{
+  await user.send({content:"**"+guildName+" — Ban Notice Correction**\nThe ban associated with case `"+caseId+"` could not be completed. The previous notice does not confirm a successful ban.",allowedMentions:{parse:[]}}).catch(()=>undefined);
+}
+
 function dmResultSuffix(delivered: boolean): string {
   return delivered ? "" : " I could not deliver the moderation DM to them.";
 }
@@ -100,16 +122,19 @@ export const warnCommand: BotCommand = {
     let suffix="";
     if(finalStrike){
       const banReason="Three or more active warnings (final warning "+note.id+")";
+      const banCaseId=crypto.randomUUID();
+      // Final-strike bans are ordinarily appealable; acceptance is never automatic.
+      const banDm=await sendBanNotice(user,guild.name,banReason,true,banCaseId);
+      let banApplied=false;
       try {
         await guild.members.ban(user.id,{reason:banReason,deleteMessageSeconds:0});
-        const banDm=await sendStaffDM(user,`**You have been permanently banned from ${guild.name}.**\nReason: ${banReason}`);
-        const ban=await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:"succeeded",dmDelivered:banDm,linkedCase:note.id});
-        suffix=" Permanent ban completed. Ban case: "+ban.id+".";
+        banApplied=true;
       } catch(error) {
         console.error("[final strike]",error);
-        await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:"failed",linkedCase:note.id});
-        suffix=" **AUTOMATIC BAN FAILED. Staff must review immediately.**";
+        if(banDm)await sendBanFailureCorrection(user,guild.name,banCaseId);
       }
+      await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:banApplied?"succeeded":"failed",appealable:true,dmDelivered:banDm,linkedCase:note.id},banCaseId);
+      suffix=banApplied?" Permanent ban completed. Ban case: "+banCaseId+"."+dmResultSuffix(banDm):" **AUTOMATIC BAN FAILED. Staff must review immediately.** Case: "+banCaseId+".";
     }else{
       try {await syncWarningRole(guild,user.id);}catch(e){console.error("[warning-role]",e);suffix=" Warning saved, but role synchronization failed.";}
     }
@@ -363,17 +388,19 @@ export const banCommand: BotCommand = {
       });
     }
 
-    const delivered = await sendStaffDM(
-      user,
-      `**You have been banned from ${interaction.guild.name}.**\n` +
-      `Reason: ${reason}\n` +
-      `Appealable: ${appealable ? "Yes" : "No"}`,
-    );
-
-    await interaction.guild.members.ban(user.id, {
-      reason,
-      deleteMessageSeconds: days * 86_400,
-    });
+    const caseId=crypto.randomUUID();
+    await interaction.deferReply({ephemeral:true});
+    // Attempt delivery while the member still shares the server with Keystone.
+    const delivered=await sendBanNotice(user,interaction.guild.name,reason,appealable,caseId);
+    try {
+      await interaction.guild.members.ban(user.id,{reason,deleteMessageSeconds:days*86_400});
+    } catch(error) {
+      if(delivered) await sendBanFailureCorrection(user,interaction.guild.name,caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason,outcome:"failed",appealable,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+      console.error("[ban] Discord ban failed",error);
+      await interaction.editReply("Ban failed. Case ID: "+caseId+". "+(delivered?"A correction DM was attempted.":"The notice could not be delivered."));
+      return;
+    }
 
     const note = await addModNote(
       interaction.guild.id,
@@ -383,7 +410,7 @@ export const banCommand: BotCommand = {
       "note",
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason:reason,outcome:"succeeded",appealable,linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -397,14 +424,13 @@ export const banCommand: BotCommand = {
           { name: "Deleted history", value: `${days} day(s)` },
           { name: "Moderator", value: `${interaction.user.tag} (${interaction.user.id})` },
           { name: "Record ID", value: note.id },
+          { name: "Case ID", value: caseId },
           { name: "DM delivered", value: delivered ? "Yes" : "No" },
         )
         .setTimestamp(),
     );
 
-    await interaction.reply({
-      content: `${user.tag} was banned.${dmResultSuffix(delivered)}`,
-    });
+    await interaction.editReply({content:`${user.tag} was banned. Case ID: ${caseId}.${dmResultSuffix(delivered)}`});
   },
 };
 
