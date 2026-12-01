@@ -1,3 +1,5 @@
+import { markedBanReason } from "../features/appeals.js";
+import { activePortalUrl } from "../features/appeal-portal.js";
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
   EmbedBuilder,
@@ -36,14 +38,7 @@ async function sendStaffDM(
 }
 
 // A portal URL is optional until the authenticated appeals service is deployed.
-function appealPortalUrl(): string | null {
-  const raw=process.env.APPEAL_PORTAL_URL?.trim();
-  if (!raw || raw.length>350) return null;
-  try {
-    const url=new URL(raw);
-    return url.protocol==="https:" && !url.username && !url.password ? url.href : null;
-  } catch { return null; }
-}
+function appealPortalUrl(): string | null { return activePortalUrl(); }
 async function sendBanNotice(user: import("discord.js").User, guildName:string, reason:string, appealable:boolean, caseId:string):Promise<boolean> {
   const portal=appealable?appealPortalUrl():null;
   const appealInstructions=appealable
@@ -127,7 +122,7 @@ export const warnCommand: BotCommand = {
       const banDm=await sendBanNotice(user,guild.name,banReason,true,banCaseId);
       let banApplied=false;
       try {
-        await guild.members.ban(user.id,{reason:banReason,deleteMessageSeconds:0});
+        await guild.members.ban(user.id,{reason:markedBanReason(banReason,banCaseId),deleteMessageSeconds:0});
         banApplied=true;
       } catch(error) {
         console.error("[final strike]",error);
@@ -393,7 +388,7 @@ export const banCommand: BotCommand = {
     // Attempt delivery while the member still shares the server with Keystone.
     const delivered=await sendBanNotice(user,interaction.guild.name,reason,appealable,caseId);
     try {
-      await interaction.guild.members.ban(user.id,{reason,deleteMessageSeconds:days*86_400});
+      await interaction.guild.members.ban(user.id,{reason:markedBanReason(reason,caseId),deleteMessageSeconds:days*86_400});
     } catch(error) {
       if(delivered) await sendBanFailureCorrection(user,interaction.guild.name,caseId);
       await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason,outcome:"failed",appealable,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
