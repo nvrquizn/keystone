@@ -8,6 +8,7 @@ const choices = [
   {name:"All moderation",value:"moderation.all"}, {name:"Audit reader",value:"audit.read"},
   {name:"Event host",value:"events.host"}, {name:"Event manager",value:"events.manage"},
   {name:"Staff availability",value:"availability.self"},
+  {name:"Appeal reviewer",value:"appeals.review"}, {name:"Appeal resolver",value:"appeals.resolve"}, {name:"Appeal manager",value:"appeals.manage"},
 ];
 const quiet = {ephemeral:true, allowedMentions:{parse:[] as never[]}};
 async function showFile(i:ChatInputCommandInteraction, title:string, body:string, name:string):Promise<void> {
