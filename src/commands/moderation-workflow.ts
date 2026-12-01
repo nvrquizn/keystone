@@ -80,7 +80,7 @@ export const warningRoleCommand:BotCommand={
    await i.editReply("Warning role "+sub+" complete. Reconciliation failures: "+failures+".");
  }
 };
-const line=(a:Awaited<ReturnType<typeof getAudit>>[number])=>new Date(a.at).toISOString()+" | "+a.id+" | "+a.action+" | "+a.outcome+" | staff "+a.actorId+" | target "+(a.targetId??"—")+" | "+a.reason+(a.dmDelivered===undefined?"":" | DM delivered: "+a.dmDelivered);
+const line=(a:Awaited<ReturnType<typeof getAudit>>[number])=>new Date(a.at).toISOString()+" | "+a.id+" | "+a.action+" | "+a.outcome+" | staff "+a.actorId+" | target "+(a.targetId??"—")+" | "+a.reason+(a.dmDelivered===undefined?"":" | DM delivered: "+a.dmDelivered)+(a.appealable===undefined?"":" | Appealable: "+(a.appealable?"Yes":"No"));
 export const historyCommand:BotCommand={
  data:new SlashCommandBuilder().setName("history").setDescription("View private moderation history").setDMPermission(false)
  .addUserOption(o=>o.setName("user").setDescription("Member"))
