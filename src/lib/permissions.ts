@@ -2,7 +2,7 @@ import { PermissionFlagsBits, type ChatInputCommandInteraction, type GuildMember
 import { readJson, updateJson } from "../storage/json-store.js";
 
 export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self";
-export interface Policy { roles: Record<string, Scope[]>; warningRoleId?: string; }
+export interface Policy { roles: Record<string, Scope[]>; configured?: boolean; warningRoleId?: string; }
 type Policies = { guilds: Record<string, Policy> };
 const empty: Policies = { guilds: {} };
 export async function getPolicy(guildId: string): Promise<Policy> {
@@ -21,7 +21,7 @@ export async function hasScope(interaction: ChatInputCommandInteraction, scope: 
   const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
   if (member.id === interaction.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)) return true;
   const policy = await getPolicy(interaction.guild.id);
-  if (scope === "moderation.all" && !Object.keys(policy.roles).length) return member.permissions.has(PermissionFlagsBits.ModerateMembers);
+  if (scope === "moderation.all" && !policy.configured) return member.permissions.has(PermissionFlagsBits.ModerateMembers);
   return member.roles.cache.some(role => policy.roles[role.id]?.includes(scope) ||
     (scope === "availability.self" && policy.roles[role.id]?.includes("moderation.all")));
 }
