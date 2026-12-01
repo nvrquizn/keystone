@@ -1,3 +1,6 @@
+import { registerWarningWorker, getAudit } from "./features/moderation-workflow.js";
+import { hasScope } from "./lib/permissions.js";
+const moderationLocks = new Set<string>();
 import { registerContentGuard } from "./commands/contentguard.js";
 import { registerLockdownRecovery } from "./commands/lockdown.js";
 import {
@@ -50,6 +53,7 @@ registerInviteTracking(client);
 registerSelfRoleInteractions(client);
 registerRoleMappings(client);
 registerReminderWorker(client);
+registerWarningWorker(client);
 
 client.once(Events.ClientReady, readyClient => {
   readyClient.user.setActivity("FERAL", { type: ActivityType.Watching });
@@ -91,14 +95,27 @@ client.on(Events.InteractionCreate, async interaction => {
     await interaction.reply({ content: "Command not found.", flags: MessageFlags.Ephemeral });
     return;
   }
+  let lock: string | undefined;
   try {
+    const action = interaction.commandName;
+    if (interaction.inCachedGuild() && ["warn","unwarn","kick","timeout","ban","unban","softban"].includes(action)) {
+      if (!(await hasScope(interaction,"moderation.all"))) { await interaction.reply({content:"Moderator permission required.",flags:MessageFlags.Ephemeral}); return; }
+      const target = action === "unban" ? interaction.options.getString("user-id") : interaction.options.getUser("user")?.id;
+      if (target) {
+        const key=interaction.guildId+":"+target;
+        if (moderationLocks.has(key)) { await interaction.reply({content:"Another moderation action is already in progress for this member. Review their history before retrying.",flags:MessageFlags.Ephemeral}); return; }
+        moderationLocks.add(key); lock=key;
+        const incident=["warn","kick","timeout","ban","softban"].includes(action)?interaction.options.getString("incident")?.trim():undefined;
+        if (incident && (await getAudit(interaction.guildId)).some(a=>a.targetId===target&&a.incident?.trim()===incident&&a.action===(action==="warn"?"warning":action)&&a.outcome==="succeeded")) { await interaction.reply({content:"This action is already recorded for that incident. Check /history before proceeding.",flags:MessageFlags.Ephemeral}); return; }
+      }
+    }
     await command.execute(interaction);
   } catch (error) {
     console.error(`Command failed: ${interaction.commandName}`, error);
     const response = { content: "Something went wrong while running that command.", flags: MessageFlags.Ephemeral } as const;
     if (interaction.replied || interaction.deferred) await interaction.followUp(response);
     else await interaction.reply(response);
-  }
+  } finally { if (lock) moderationLocks.delete(lock); }
 });
 
 client.on(Events.Error, error => console.error("Discord client error:", error));
