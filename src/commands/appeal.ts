@@ -54,8 +54,9 @@ export const appealCommand:BotCommand={
    const body=rows.map(a=>a.id+" | "+a.status+" | user "+a.userId+" | case "+a.caseId+" | reviewer "+(a.reviewerId??"unassigned")).join("\n");
    await i.editReply({content:"Appeals: "+rows.length,files:[new AttachmentBuilder(Buffer.from(body||"No matching appeals."),{name:"appeals.txt"})]});return;
   }
-  const id=i.options.getString("id",true);let a=records.appeals[id];
-  if(!a){await i.editReply("Appeal not found.");return;}
+  const id=i.options.getString("id",true);const initial=records.appeals[id];
+  if(!initial){await i.editReply("Appeal not found.");return;}
+   let a=initial;
   if(sub==="view"){
    const history=(await getAudit(guild.id)).filter(x=>x.targetId===a.userId);
    const notes=await getModNotes(guild.id,a.userId);
