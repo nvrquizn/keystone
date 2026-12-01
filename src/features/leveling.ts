@@ -1,3 +1,4 @@
+import { getPolicy } from "../lib/permissions.js";
 import {
   EmbedBuilder,
   Events,
@@ -74,7 +75,8 @@ function addXpToRecord(record: LevelRecord, amount: number, now: number): void {
 }
 
 async function syncTier(member: GuildMember, tiers: LevelTier[], level: number): Promise<LevelTier | undefined> {
-  const sorted = [...tiers].sort((a, b) => a.level - b.level);
+  const policy=await getPolicy(member.guild.id);
+  const sorted = tiers.filter(t=>!policy.roles[t.roleId]&&policy.warningRoleId!==t.roleId).sort((a, b) => a.level - b.level);
   const earnedTiers = sorted.filter(t => level >= t.level);
   for (const tier of earnedTiers) {
     if (!member.roles.cache.has(tier.roleId)) {
@@ -146,7 +148,9 @@ export async function syncMemberTierRoles(guild: Guild, userId: string, level: n
   const configuredRoleIds = new Set(settings.leveling.tiers.map(t => t.roleId));
   const earnedRoleIds = new Set(settings.leveling.tiers.filter(t => level >= t.level).map(t => t.roleId));
 
+  const policy=await getPolicy(guild.id);
   for (const roleId of configuredRoleIds) {
+    if(policy.roles[roleId]||policy.warningRoleId===roleId)continue;
     const hasRole = member.roles.cache.has(roleId);
     const shouldHave = earnedRoleIds.has(roleId);
     if (shouldHave && !hasRole) await member.roles.add(roleId).catch(() => undefined);
