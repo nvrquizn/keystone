@@ -1,7 +1,7 @@
 import { AttachmentBuilder, ChannelType, PermissionFlagsBits as P, SlashCommandBuilder, type SlashCommandStringOption, type SlashCommandBooleanOption } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { config } from "../config.js";
-import { hasScope, requireOwner } from "../lib/permissions.js";
+import { hasScope } from "../lib/permissions.js";
 import { appealLocks, changeAppeal, configureAppeals, currentBan, eligibleBan, getAppeals, moderationLocks, openAppeal } from "../features/appeals.js";
 import { activePortalUrl } from "../features/appeal-portal.js";
 import { getAudit, recordAction } from "../features/moderation-workflow.js";
@@ -12,7 +12,7 @@ const reasonOpt=(o:SlashCommandStringOption)=>o.setName("reason").setDescription
 const overrideOpt=(o:SlashCommandBooleanOption)=>o.setName("override").setDescription("Owner/admin only: explicitly override original moderator conflict");
 const overrideReasonOpt=(o:SlashCommandStringOption)=>o.setName("override-reason").setDescription("Internal justification required when overriding").setMaxLength(500);
 const conflictActions=new Set(["accept","deny","complete","claim","requestinfo"]);
-const quiet={ephemeral:true,allowedMentions:{parse:[] as never[]}};
+const quiet={allowedMentions:{parse:[] as never[]}};
 function validInvite(raw:string):boolean{
  try{const u=new URL(raw);return u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&((u.hostname==="discord.gg"&&/^\/[a-zA-Z0-9-]+$/.test(u.pathname))||(u.hostname==="discord.com"&&/^\/invite\/[a-zA-Z0-9-]+$/.test(u.pathname)));}catch{return false;}
 }
@@ -34,7 +34,8 @@ export const appealCommand:BotCommand={
   if(!i.inCachedGuild()||i.guild.id!==config.GUILD_ID){await i.reply({...quiet,content:"Appeal management is restricted to the configured FERAL server."});return;}
   const guild=i.guild,sub=i.options.getSubcommand();
   if(sub==="setup"){
-   if(!(await requireOwner(i)))return;
+   const actor=await guild.members.fetch({user:i.user.id,force:true});
+   if(actor.id!==guild.ownerId&&!actor.permissions.has(P.Administrator)){await i.reply({...quiet,content:"Only the server owner or administrators may configure appeals."});return;}
    const channel=i.options.getChannel("channel",true),invite=i.options.getString("invite"),cooldownDays=i.options.getInteger("cooldown-days");
    const actual=await guild.channels.fetch(channel.id);
    if(actual?.type!==ChannelType.GuildText||actual.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel)!==false){await i.reply({...quiet,content:"Choose a private staff text channel where @everyone cannot view."});return;}
@@ -49,8 +50,14 @@ export const appealCommand:BotCommand={
   }
   const manager=await hasScope(i,"appeals.manage"),resolver=manager||await hasScope(i,"appeals.resolve"),reviewer=resolver||await hasScope(i,"appeals.review");
   if(!reviewer){await i.reply({...quiet,content:"Appeal reviewer permission required."});return;}
-  await i.deferReply({ephemeral:true});
   const records=await getAppeals(guild.id);
+  // Public interaction replies are permitted only inside the designated private review channel.
+  const reviewChannelId=records.settings.channelId;
+  if(!reviewChannelId){await i.reply({...quiet,content:"An administrator must configure a private appeal review channel with /appeal setup first."});return;}
+  if(i.channelId!==reviewChannelId){await i.reply({...quiet,content:"Use /appeal in the designated private appeal review channel."});return;}
+  const reviewChannel=await guild.channels.fetch(reviewChannelId,{force:true});
+  if(reviewChannel?.type!==ChannelType.GuildText||reviewChannel.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel)!==false){await i.reply({...quiet,content:"Appeal review is unavailable until an administrator restores the review channel's private permissions."});return;}
+  await i.deferReply();
   if(sub==="list"||sub==="history"){
    const status=sub==="list"?i.options.getString("status"):null,user=sub==="history"?i.options.getString("user-id",true):null;
    const rows=Object.values(records.appeals).filter(a=>(!status||a.status===status)&&(!user||a.userId===user)).sort((a,b)=>b.createdAt-a.createdAt);
