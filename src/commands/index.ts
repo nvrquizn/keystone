@@ -1,3 +1,4 @@
+import { appealCommand } from "./appeal.js";
 import { staffCommand, eventCommand } from "./staff-events.js";
 import { permissionsCommand, warningRoleCommand, historyCommand, caseCommand, auditCommand } from "./moderation-workflow.js";
 import { contentGuardCommand } from "./contentguard.js";
@@ -51,6 +52,7 @@ import {
 } from "./leveladmin.js";
 
 export const commands: BotCommand[] = [
+  appealCommand,
   permissionsCommand, warningRoleCommand, historyCommand, caseCommand, auditCommand, staffCommand, eventCommand,
   pingCommand,
   helpCommand,
