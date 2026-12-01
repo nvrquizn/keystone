@@ -1,3 +1,4 @@
+import { requireStaff } from "../lib/permissions.js";
 import {
   ChannelType,
   MessageFlags,
@@ -73,20 +74,7 @@ export const slowmodeCommand: BotCommand = {
   async execute(interaction) {
     if (!interaction.inCachedGuild()) return;
 
-    const staffRole = interaction.guild.roles.cache.find(
-      role => role.name.toLowerCase() === "staff"
-    );
-
-    if (
-      !staffRole ||
-      !interaction.member.roles.cache.has(staffRole.id)
-    ) {
-      await interaction.reply({
-        content: "You need the @Staff role to use this command.",
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
+    if (!(await requireStaff(interaction))) return;
 
     const input = interaction.options.getString("time", true);
     const seconds = parseDuration(input);
