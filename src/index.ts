@@ -1,7 +1,9 @@
+import { registerAppealPortal } from "./features/appeal-portal.js";
+import { moderationLocks } from "./features/appeals.js";
 import { registerEventWorker, registerAvailabilityMentionNotices } from "./commands/staff-events.js";
 import { registerWarningWorker, getAudit } from "./features/moderation-workflow.js";
 import { hasScope } from "./lib/permissions.js";
-const moderationLocks = new Set<string>();
+
 import { registerContentGuard } from "./commands/contentguard.js";
 import { registerLockdownRecovery } from "./commands/lockdown.js";
 import {
@@ -57,6 +59,7 @@ registerReminderWorker(client);
 registerWarningWorker(client);
 registerEventWorker(client);
 registerAvailabilityMentionNotices(client);
+registerAppealPortal(client);
 
 client.once(Events.ClientReady, readyClient => {
   readyClient.user.setActivity("FERAL", { type: ActivityType.Watching });
