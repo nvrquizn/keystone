@@ -1,3 +1,4 @@
+import { permissionsCommand, warningRoleCommand, historyCommand, caseCommand, auditCommand } from "./moderation-workflow.js";
 import { contentGuardCommand } from "./contentguard.js";
 import { slowmodeCommand } from "./slowmode.js";
 import { forumGuardCommand } from "./forumguard.js";
@@ -49,6 +50,7 @@ import {
 } from "./leveladmin.js";
 
 export const commands: BotCommand[] = [
+  permissionsCommand, warningRoleCommand, historyCommand, caseCommand, auditCommand,
   pingCommand,
   helpCommand,
   userinfoCommand,
