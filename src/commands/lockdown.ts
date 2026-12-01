@@ -1,3 +1,4 @@
+import { requireStaff, getPolicy } from '../lib/permissions.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {ChannelType,Events,MessageFlags,PermissionFlagsBits as P,SlashCommandBuilder} from 'discord.js';
@@ -55,13 +56,12 @@ export const lockdownCommand:BotCommand={
  .setName('lockdown')
  .setDescription('Lock channel temporarily, then automatically restore permissions.')
  .setDMPermission(false)
- .setDefaultMemberPermissions(P.ManageChannels)
+ .setDefaultMemberPermissions(null)
  .addStringOption(o=>o.setName('reason').setDescription('Why lock the channel?').setRequired(true))
  .addIntegerOption(o=>o.setName('minutes').setDescription('Duration in minutes (default 10)').setMinValue(1).setMaxValue(120)),
  async execute(i){
   if(!i.inCachedGuild())return;
-  if(!i.memberPermissions?.has(P.ManageChannels))
-   return void await i.reply({content:'Manage Channels required.',flags:MessageFlags.Ephemeral});
+  if(!(await requireStaff(i)))return;
   const ch=i.channel;
   if(!ch||ch.type!==ChannelType.GuildText)
    return void await i.reply({content:'Use a standard text channel.',flags:MessageFlags.Ephemeral});
@@ -73,15 +73,17 @@ export const lockdownCommand:BotCommand={
   busy.add(k);
   await i.deferReply({flags:MessageFlags.Ephemeral});
   try{
+   const policy=await getPolicy(i.guildId);
+   const staffRole=(r:any)=>staff(r)||policy.roles[r.id]?.includes('moderation.all');
    const locks=read();
    const targets=new Map<string,boolean>([[i.guildId,false]]);
    for(const o of ch.permissionOverwrites.cache.values()){
     if(o.id===i.guildId||!o.allow.has(P.SendMessages))continue;
     const r=i.guild.roles.cache.get(o.id);
-    targets.set(o.id,!!r&&staff(r));
+    targets.set(o.id,!!r&&staffRole(r));
    }
    for(const r of i.guild.roles.cache.values()){
-    if(r.id===i.guildId||r.permissions.has(P.Administrator)||!staff(r))continue;
+    if(r.id===i.guildId||r.permissions.has(P.Administrator)||!staffRole(r))continue;
     if(!ch.permissionOverwrites.cache.get(r.id)?.deny.has(P.SendMessages))
      targets.set(r.id,true);
    }
@@ -105,11 +107,10 @@ export const unlockdownCommand:BotCommand={
  .setName('unlockdown')
  .setDescription('Restore this channel before the timed lockdown expires.')
  .setDMPermission(false)
- .setDefaultMemberPermissions(P.ManageChannels),
+ .setDefaultMemberPermissions(null),
  async execute(i){
   if(!i.inCachedGuild())return;
-  if(!i.memberPermissions?.has(P.ManageChannels))
-   return void await i.reply({content:'Manage Channels required.',flags:MessageFlags.Ephemeral});
+  if(!(await requireStaff(i)))return;
   const c=i.channel;
   if(!c||c.type!==ChannelType.GuildText)
    return void await i.reply({content:'Use a text channel.',flags:MessageFlags.Ephemeral});
