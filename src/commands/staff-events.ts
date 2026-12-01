@@ -13,10 +13,19 @@ function dateInput(raw:string):number|null {
   if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)$/.test(raw))return null;
   const value=Date.parse(raw);return Number.isFinite(value)&&value>Date.now()?value:null;
 }
+// Staff leave durations are elapsed time; "mo" means 30 days.
+export function parseLeaveDuration(raw:string):number|null {
+  const match=raw.trim().toLowerCase().match(/^([1-9]\d*)\s*(mo|m|h|d|w)$/);
+  if(!match)return null;
+  const units:Record<string,number>={m:60_000,h:3_600_000,d:86_400_000,w:604_800_000,mo:2_592_000_000};
+  const amount=Number(match[1]), unit=units[match[2]!]!;
+  const ms=amount*unit;
+  return Number.isSafeInteger(ms)&&ms>0&&ms<=365*86_400_000?ms:null;
+}
 const timestamp=(n:number)=>"<t:"+Math.floor(n/1000)+":F>";
 export const staffCommand:BotCommand={
  data:new SlashCommandBuilder().setName("staff").setDescription("Manage voluntary staff availability").setDMPermission(false)
- .addSubcommand(s=>s.setName("leave").setDescription("Mark yourself temporarily unavailable").addStringOption(o=>o.setName("until").setDescription("Optional return time: ISO 8601 with timezone")).addStringOption(o=>o.setName("note").setDescription("Optional note").setMaxLength(500)))
+ .addSubcommand(s=>s.setName("leave").setDescription("Mark yourself temporarily unavailable").addStringOption(o=>o.setName("duration").setDescription("Optional: 30m, 6h, 3d, 2w, 1mo; blank for indefinite").setMaxLength(20)).addStringOption(o=>o.setName("note").setDescription("Optional note").setMaxLength(500)))
  .addSubcommand(s=>s.setName("return").setDescription("Mark yourself available"))
  .addSubcommand(s=>s.setName("status").setDescription("View your availability"))
  .addSubcommand(s=>s.setName("roster").setDescription("List current staff absences")),
@@ -25,8 +34,9 @@ export const staffCommand:BotCommand={
   if(!(await hasScope(i,"availability.self"))){await i.reply({...quiet,content:"Staff availability permission required."});return;}
   const guildId=i.guild.id,sub=i.options.getSubcommand();
   if(sub==="leave"){
-    const raw=i.options.getString("until"),until=raw?dateInput(raw):undefined;
-    if(raw&&!until){await i.reply({...quiet,content:"Use a future ISO date with timezone, e.g. 2026-12-15T18:00-09:00."});return;}
+    const raw=i.options.getString("duration"),duration=raw?.trim()?parseLeaveDuration(raw):undefined;
+    if(raw?.trim()&&!duration){await i.reply({...quiet,content:"Use a positive duration up to 365 days: 30m, 6h, 3d, 2w, or 1mo (30 days). Leave blank for indefinite leave."});return;}
+    const until=duration?Date.now()+duration:undefined;
     const note=i.options.getString("note")??undefined;
     await updateJson("staff-availability",staffEmpty,data=>{(data.guilds[guildId]??={})[i.user.id]={userId:i.user.id,since:Date.now(),until:until??undefined,note};});
     await recordAction(guildId,{actorId:i.user.id,action:"staff.leave",reason:"Voluntary absence"+(until?" until "+new Date(until).toISOString():""),outcome:"succeeded"});
