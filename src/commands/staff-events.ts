@@ -1,0 +1,145 @@
+import { AttachmentBuilder, ChannelType, Events, SlashCommandBuilder, type Client, type Guild } from "discord.js";
+import type { BotCommand } from "../lib/command.js";
+import { hasScope } from "../lib/permissions.js";
+import { recordAction } from "../features/moderation-workflow.js";
+import { readJson, updateJson } from "../storage/json-store.js";
+
+const quiet={ephemeral:true,allowedMentions:{parse:[] as never[]}};
+type Availability={userId:string;since:number;until?:number;note?:string};
+type StaffFile={guilds:Record<string,Record<string,Availability>>};
+const staffEmpty:StaffFile={guilds:{}};
+function dateInput(raw:string):number|null {
+  // Require an explicit timezone to avoid interpreting dates in Railway's timezone.
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)$/.test(raw))return null;
+  const value=Date.parse(raw);return Number.isFinite(value)&&value>Date.now()?value:null;
+}
+const timestamp=(n:number)=>"<t:"+Math.floor(n/1000)+":F>";
+export const staffCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("staff").setDescription("Manage voluntary staff availability").setDMPermission(false)
+ .addSubcommand(s=>s.setName("leave").setDescription("Mark yourself temporarily unavailable").addStringOption(o=>o.setName("until").setDescription("Optional return time: ISO 8601 with timezone")).addStringOption(o=>o.setName("note").setDescription("Optional note").setMaxLength(500)))
+ .addSubcommand(s=>s.setName("return").setDescription("Mark yourself available"))
+ .addSubcommand(s=>s.setName("status").setDescription("View your availability"))
+ .addSubcommand(s=>s.setName("roster").setDescription("List current staff absences")),
+ async execute(i){
+  if(!i.inCachedGuild())return;
+  if(!(await hasScope(i,"availability.self"))){await i.reply({...quiet,content:"Staff availability permission required."});return;}
+  const guildId=i.guild.id,sub=i.options.getSubcommand();
+  if(sub==="leave"){
+    const raw=i.options.getString("until"),until=raw?dateInput(raw):undefined;
+    if(raw&&!until){await i.reply({...quiet,content:"Use a future ISO date with timezone, e.g. 2026-12-15T18:00-09:00."});return;}
+    const note=i.options.getString("note")??undefined;
+    await updateJson("staff-availability",staffEmpty,data=>{(data.guilds[guildId]??={})[i.user.id]={userId:i.user.id,since:Date.now(),until:until??undefined,note};});
+    await recordAction(guildId,{actorId:i.user.id,action:"staff.leave",reason:"Voluntary absence"+(until?" until "+new Date(until).toISOString():""),outcome:"succeeded"});
+    await i.reply({...quiet,content:"Marked unavailable."+(until?" Return: "+timestamp(until):" Use /staff return when available.")});return;
+  }
+  if(sub==="return"){
+    await updateJson("staff-availability",staffEmpty,data=>{delete (data.guilds[guildId]??={})[i.user.id];});
+    await recordAction(guildId,{actorId:i.user.id,action:"staff.return",reason:"Returned to availability",outcome:"succeeded"});
+    await i.reply({...quiet,content:"Marked available."});return;
+  }
+  const data=(await readJson("staff-availability",staffEmpty)).guilds[guildId]??{};
+  const current=Object.values(data).filter(a=>!a.until||a.until>Date.now());
+  const fmt=(a:Availability)=>"<@"+a.userId+"> — away since "+timestamp(a.since)+(a.until?"; returns "+timestamp(a.until):"")+(a.note?" — "+a.note:"");
+  if(sub==="status"){const a=current.find(x=>x.userId===i.user.id);await i.reply({...quiet,content:a?fmt(a):"You are available."});return;}
+  const body=current.map(fmt).join("\n")||"No active recorded absences.";
+  if(body.length<1900)await i.reply({...quiet,content:"**Current staff absences**\n"+body});
+  else await i.reply({...quiet,content:"Current staff absences ("+current.length+")",files:[new AttachmentBuilder(Buffer.from(body),{name:"staff-availability.txt"})]});
+ }
+};
+
+type EventStatus="proposed"|"approved"|"rejected"|"scheduled"|"announcing"|"announced"|"announcement-failed"|"cancelled"|"completed";
+type EventRecord={id:string;hostId:string;title:string;description:string;status:EventStatus;createdAt:number;scheduledAt?:number;channelId?:string;auto?:boolean;results?:string;decision?:string;announcementId?:string};
+type EventFile={guilds:Record<string,Record<string,EventRecord>>};
+const eventEmpty:EventFile={guilds:{}};
+const eventLocks=new Set<string>();
+async function events(guildId:string){return (await readJson("community-events",eventEmpty)).guilds[guildId]??{};}
+async function changeEvent(guildId:string,id:string,fn:(event:EventRecord)=>void){
+ await updateJson("community-events",eventEmpty,data=>{const event=data.guilds[guildId]?.[id];if(!event)throw new Error("Event not found.");fn(event);});
+}
+async function announce(guild:Guild,id:string,actorId:string):Promise<void>{
+ const key=guild.id+":"+id;if(eventLocks.has(key))throw new Error("Announcement already in progress.");
+ eventLocks.add(key);
+ try{
+   const event=(await events(guild.id))[id];
+   if(!event||!["scheduled","announcement-failed"].includes(event.status)||!event.channelId)throw new Error("Event must be scheduled first.");
+   const channel=await guild.channels.fetch(event.channelId);
+   if(!channel||!(channel.type===ChannelType.GuildText||channel.type===ChannelType.GuildAnnouncement))throw new Error("Announcement channel unavailable.");
+   await changeEvent(guild.id,id,e=>{if(!["scheduled","announcement-failed"].includes(e.status))throw new Error("Event state changed.");e.status="announcing";});
+   try{
+     const sent=await channel.send({content:("**"+event.title+"**\n"+event.description+"\n"+(event.scheduledAt?"Event date: "+timestamp(event.scheduledAt)+"\n":"")+"Host: <@"+event.hostId+">").slice(0,1990),allowedMentions:{parse:[]}});
+     await changeEvent(guild.id,id,e=>{e.status="announced";e.announcementId=sent.id;});
+   }catch(error){
+     await changeEvent(guild.id,id,e=>{e.status="announcement-failed";e.auto=false;});
+     throw error;
+   }
+   await recordAction(guild.id,{actorId,action:"event.announce",reason:id,outcome:"succeeded"});
+ }finally{eventLocks.delete(key);}
+}
+export function registerEventWorker(client:Client):void{
+ let busy=false;
+ const tick=async()=>{
+  if(busy)return;busy=true;
+  try{for(const guild of client.guilds.cache.values()){
+    for(const e of Object.values(await events(guild.id))){
+      if(e.status==="scheduled"&&e.auto&&e.scheduledAt&&e.scheduledAt<=Date.now())await announce(guild,e.id,client.user!.id).catch(err=>console.error("[event announcement]",err));
+    }
+  }}catch(error){console.error("[event worker]",error);}finally{busy=false;}
+ };
+ client.once(Events.ClientReady,()=>{void tick();setInterval(()=>void tick(),60_000).unref();});
+}
+const idOption=(o:import("discord.js").SlashCommandStringOption)=>o.setName("id").setDescription("Event ID").setRequired(true);
+export const eventCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("event").setDescription("Propose, approve, schedule and manage Discord events").setDMPermission(false)
+ .addSubcommand(s=>s.setName("propose").setDescription("Propose a Discord event").addStringOption(o=>o.setName("name").setDescription("Event title").setRequired(true).setMaxLength(100)).addStringOption(o=>o.setName("details").setDescription("Format, rules, duration, requirements and proposed rewards").setRequired(true).setMaxLength(1500)))
+ .addSubcommand(s=>s.setName("approve").setDescription("Approve a proposed event").addStringOption(idOption))
+ .addSubcommand(s=>s.setName("reject").setDescription("Reject a proposed event").addStringOption(idOption).addStringOption(o=>o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(500)))
+ .addSubcommand(s=>s.setName("schedule").setDescription("Schedule an approved event").addStringOption(idOption).addStringOption(o=>o.setName("time").setDescription("ISO 8601 with timezone").setRequired(true)).addChannelOption(o=>o.setName("channel").setDescription("Announcement channel").addChannelTypes(ChannelType.GuildText,ChannelType.GuildAnnouncement).setRequired(true)).addBooleanOption(o=>o.setName("auto-announce").setDescription("Automatically announce at the scheduled time (default false)")))
+ .addSubcommand(s=>s.setName("announce").setDescription("Announce a scheduled event now").addStringOption(idOption))
+ .addSubcommand(s=>s.setName("cancel").setDescription("Cancel an event").addStringOption(idOption).addStringOption(o=>o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(500)))
+ .addSubcommand(s=>s.setName("results").setDescription("Record results for an announced event").addStringOption(idOption).addStringOption(o=>o.setName("results").setDescription("Event results").setRequired(true).setMaxLength(1500)))
+ .addSubcommand(s=>s.setName("list").setDescription("List event proposals and schedules")),
+ async execute(i){
+  if(!i.inCachedGuild())return;
+  const manager=await hasScope(i,"events.manage"),host=manager||await hasScope(i,"events.host");
+  if(!host){await i.reply({...quiet,content:"Event staff permission required."});return;}
+  const guild=i.guild,sub=i.options.getSubcommand();
+  if(sub==="list"){
+    const list=Object.values(await events(guild.id)).sort((a,b)=>b.createdAt-a.createdAt);
+    const body=list.map(e=>e.id+" | "+e.status+" | "+e.title+" | host "+e.hostId+(e.scheduledAt?" | "+new Date(e.scheduledAt).toISOString():"")+(e.decision?" | "+e.decision:"")+(e.results?" | Results: "+e.results:"")+"\n"+e.description).join("\n\n");
+    await i.reply({...quiet,content:"**Event records ("+list.length+")**",files:[new AttachmentBuilder(Buffer.from(body||"No events recorded."),{name:"events.txt"})]});return;
+  }
+  if(sub==="propose"){
+    const e:EventRecord={id:crypto.randomUUID().slice(0,12),hostId:i.user.id,title:i.options.getString("name",true),description:i.options.getString("details",true),createdAt:Date.now(),status:"proposed"};
+    await updateJson("community-events",eventEmpty,data=>{(data.guilds[guild.id]??={})[e.id]=e;});
+    await recordAction(guild.id,{actorId:i.user.id,action:"event.propose",reason:e.id,outcome:"succeeded"});
+    await i.reply({...quiet,content:"Proposal recorded: **"+e.title+"**\nEvent ID: "+e.id+"\nManager approval required; rewards are not automatically authorized."});return;
+  }
+  const id=i.options.getString("id",true),e=(await events(guild.id))[id];
+  if(!e){await i.reply({...quiet,content:"Event not found."});return;}
+  if(!manager&&!(sub==="results"&&e.hostId===i.user.id)){await i.reply({...quiet,content:"Event Manager permission required."});return;}
+  await i.deferReply({ephemeral:true});
+  try{
+    if(sub==="announce"){await announce(guild,id,i.user.id);await i.editReply("Event announced.");return;}
+    if(eventLocks.has(guild.id+":"+id))throw new Error("Event announcement is in progress.");
+    const time=sub==="schedule"?dateInput(i.options.getString("time",true)):null;
+    if(sub==="schedule"&&!time)throw new Error("Use a future ISO date with timezone.");
+    await changeEvent(guild.id,id,record=>{
+      if(sub==="approve"||sub==="reject"){
+        if(record.status!=="proposed")throw new Error("Only proposed events may be approved or rejected.");
+        record.status=sub==="approve"?"approved":"rejected";record.decision=i.options.getString("reason")??undefined;
+      }else if(sub==="schedule"){
+        if(!["approved","scheduled","announcement-failed"].includes(record.status))throw new Error("Approve the event first.");
+        record.status="scheduled";record.scheduledAt=time!;record.channelId=i.options.getChannel("channel",true).id;record.auto=i.options.getBoolean("auto-announce")??false;
+      }else if(sub==="cancel"){
+        if(["completed","rejected","cancelled","announcing"].includes(record.status))throw new Error("This event cannot be cancelled in its current state.");
+        record.status="cancelled";record.decision=i.options.getString("reason",true);
+      }else if(sub==="results"){
+        if(record.status!=="announced")throw new Error("Only announced events can be completed.");
+        record.results=i.options.getString("results",true);record.status="completed";
+      }
+    });
+    await recordAction(guild.id,{actorId:i.user.id,action:"event."+sub,reason:id,outcome:"succeeded"});
+    await i.editReply("Event "+sub+" recorded for "+id+".");
+  }catch(error){console.error("[events]",error);await i.editReply("Event action failed: "+(error instanceof Error?error.message:"Check logs."));}
+ }
+};
