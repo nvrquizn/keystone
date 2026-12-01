@@ -18,7 +18,9 @@ const cookie=(req:IncomingMessage,name:string)=>req.headers.cookie?.split(";").m
 const secureCookie=(name:string,value:string,age:number)=>name+"="+value+"; Path=/; Max-Age="+age+"; HttpOnly; Secure; SameSite=Lax";
 function redirect(res:ServerResponse,location:string,cookies?:string[]){if(cookies)res.setHeader("Set-Cookie",cookies);res.writeHead(303,{Location:location});res.end();}
 function page(res:ServerResponse,title:string,body:string,status=200){
- res.writeHead(status,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","X-Frame-Options":"DENY"});
+ // no-referrer can serialize the Origin of browser form POSTs as null.
+ // same-origin preserves legitimate form origins without leaking referrers to external sites.
+ res.writeHead(status,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","X-Frame-Options":"DENY"});
  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · FERAL Appeals</title><style>
  *{box-sizing:border-box}body{background:#111720;color:#e2e8f0;font:16px/1.6 system-ui,sans-serif;margin:0}main{max-width:760px;margin:auto;padding:48px 24px}header{border-bottom:1px solid #354253;padding-bottom:18px;margin-bottom:32px}small,.muted{color:#a7b6c8}h1{font-size:32px;line-height:1.2}h2{font-size:21px}section{background:#1b2430;border:1px solid #354253;border-radius:12px;padding:24px;margin:20px 0}a{color:#a9caff}button,.button{display:inline-block;background:#9ab3cf;color:#101820;border:0;border-radius:7px;padding:11px 18px;font-weight:700;text-decoration:none;cursor:pointer}textarea{display:block;width:100%;min-height:140px;background:#111720;border:1px solid #50637b;color:inherit;border-radius:8px;padding:12px;font:inherit;margin:8px 0 15px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}code{overflow-wrap:anywhere}label{font-weight:600}footer{margin-top:32px;font-size:13px;color:#a7b6c8}
  </style></head><body><main><header><strong>FERAL</strong> <small> / Appeals · Powered by Keystone</small></header><h1>${esc(title)}</h1>${body}<footer>Only your own appeal records are shown. Information you submit is retained for moderation review. Do not include passwords, private addresses, or unnecessary personal information.</footer></main></body></html>`);
@@ -77,7 +79,7 @@ export function registerAppealPortal(client:Client):void{
    const guild=client.guilds.cache.get(config.GUILD_ID);
    if(!client.isReady()||!guild){page(res,"Temporarily unavailable","Please try again shortly.",503);return;}
    if(method==="POST"){
-    if(req.headers.origin!==origin){page(res,"Request rejected","Invalid origin.",403);return;}
+    if(req.headers.origin!==origin){page(res,"Request rejected","Invalid origin. <a href='/'>Return to the portal and retry</a>.",403);return;}
     const data=await form(req);
     if(!equal(data.get("csrf")??"",s.csrf)){page(res,"Request rejected","Refresh the page and try again.",403);return;}
     if(path==="/logout"){sessions.delete(sessionId);redirect(res,"/",[secureCookie("keystone_session","",0)]);return;}
