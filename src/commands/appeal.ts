@@ -54,7 +54,7 @@ export const appealCommand:BotCommand={
    const body=rows.map(a=>a.id+" | "+a.status+" | user "+a.userId+" | case "+a.caseId+" | reviewer "+(a.reviewerId??"unassigned")).join("\n");
    await i.editReply({content:"Appeals: "+rows.length,files:[new AttachmentBuilder(Buffer.from(body||"No matching appeals."),{name:"appeals.txt"})]});return;
   }
-  const id=i.options.getString("id",true),a=records.appeals[id];
+  const id=i.options.getString("id",true);let a=records.appeals[id];
   if(!a){await i.editReply("Appeal not found.");return;}
   if(sub==="view"){
    const history=(await getAudit(guild.id)).filter(x=>x.targetId===a.userId);
@@ -71,6 +71,10 @@ export const appealCommand:BotCommand={
   if(appealLocks.has(lock)||moderationLocks.has(memberLock)){await i.editReply("An action is already in progress.");return;}
   appealLocks.add(lock);moderationLocks.add(memberLock);
   try{
+   const fresh=(await getAppeals(guild.id)).appeals[id];
+   if(!fresh||!openAppeal(fresh))throw new Error("This appeal is already resolved.");
+   a=fresh;
+   if(["accept","deny","requestinfo"].includes(sub)&&a.reviewerId!==i.user.id&&!manager)throw new Error("Reviewer assignment changed; claim the appeal first.");
    if(sub==="accept"){
     if(!i.options.getBoolean("confirm",true))throw new Error("Approval cancelled.");
     if(!["pending","reviewing","information-requested","escalated"].includes(a.status))throw new Error("This appeal is not awaiting approval.");
