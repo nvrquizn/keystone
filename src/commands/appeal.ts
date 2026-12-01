@@ -1,4 +1,4 @@
-import { AttachmentBuilder, ChannelType, PermissionFlagsBits as P, SlashCommandBuilder, type SlashCommandStringOption } from "discord.js";
+import { AttachmentBuilder, ChannelType, PermissionFlagsBits as P, SlashCommandBuilder, type SlashCommandStringOption, type SlashCommandBooleanOption } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { config } from "../config.js";
 import { hasScope, requireOwner } from "../lib/permissions.js";
@@ -9,6 +9,9 @@ import { getModNotes } from "../features/modnotes.js";
 
 const idOpt=(o:SlashCommandStringOption)=>o.setName("id").setDescription("Appeal ID").setRequired(true);
 const reasonOpt=(o:SlashCommandStringOption)=>o.setName("reason").setDescription("Public decision or question for applicant").setRequired(true).setMaxLength(1500);
+const overrideOpt=(o:SlashCommandBooleanOption)=>o.setName("override").setDescription("Owner/admin only: explicitly override original moderator conflict");
+const overrideReasonOpt=(o:SlashCommandStringOption)=>o.setName("override-reason").setDescription("Internal justification required when overriding").setMaxLength(500);
+const conflictActions=new Set(["accept","deny","complete","claim","requestinfo"]);
 const quiet={ephemeral:true,allowedMentions:{parse:[] as never[]}};
 function validInvite(raw:string):boolean{
  try{const u=new URL(raw);return u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&((u.hostname==="discord.gg"&&/^\/[a-zA-Z0-9-]+$/.test(u.pathname))||(u.hostname==="discord.com"&&/^\/invite\/[a-zA-Z0-9-]+$/.test(u.pathname)));}catch{return false;}
@@ -18,14 +21,14 @@ export const appealCommand:BotCommand={
  .addSubcommand(s=>s.setName("setup").setDescription("Configure private reviewer channel and optional rejoin invite").addChannelOption(o=>o.setName("channel").setDescription("Private staff channel").addChannelTypes(ChannelType.GuildText).setRequired(true)).addStringOption(o=>o.setName("invite").setDescription("Official Discord invite for accepted applicants")).addIntegerOption(o=>o.setName("cooldown-days").setDescription("Days after denial before a new appeal (default 30)").setMinValue(1).setMaxValue(365)))
  .addSubcommand(s=>s.setName("list").setDescription("List appeals").addStringOption(o=>o.setName("status").setDescription("Filter status")))
  .addSubcommand(s=>s.setName("view").setDescription("View appeal and relevant moderation history").addStringOption(idOpt))
- .addSubcommand(s=>s.setName("claim").setDescription("Assign yourself as reviewer").addStringOption(idOpt))
+ .addSubcommand(s=>s.setName("claim").setDescription("Assign yourself as reviewer").addStringOption(idOpt).addBooleanOption(overrideOpt).addStringOption(overrideReasonOpt))
  .addSubcommand(s=>s.setName("unclaim").setDescription("Release your assigned appeal").addStringOption(idOpt))
  .addSubcommand(s=>s.setName("transfer").setDescription("Transfer an appeal to another reviewer").addStringOption(idOpt).addUserOption(o=>o.setName("reviewer").setDescription("New reviewer").setRequired(true)))
- .addSubcommand(s=>s.setName("requestinfo").setDescription("Ask the applicant for additional information").addStringOption(idOpt).addStringOption(reasonOpt))
- .addSubcommand(s=>s.setName("accept").setDescription("Approve appeal and lift a verified matching ban").addStringOption(idOpt).addStringOption(reasonOpt).addBooleanOption(o=>o.setName("confirm").setDescription("Confirm approval and possible unban").setRequired(true)))
- .addSubcommand(s=>s.setName("deny").setDescription("Deny appeal with explanation").addStringOption(idOpt).addStringOption(reasonOpt))
+ .addSubcommand(s=>s.setName("requestinfo").setDescription("Ask the applicant for additional information").addStringOption(idOpt).addStringOption(reasonOpt).addBooleanOption(overrideOpt).addStringOption(overrideReasonOpt))
+ .addSubcommand(s=>s.setName("accept").setDescription("Approve appeal and lift a verified matching ban").addStringOption(idOpt).addStringOption(reasonOpt).addBooleanOption(o=>o.setName("confirm").setDescription("Confirm approval and possible unban").setRequired(true)).addBooleanOption(overrideOpt).addStringOption(overrideReasonOpt))
+ .addSubcommand(s=>s.setName("deny").setDescription("Deny appeal with explanation").addStringOption(idOpt).addStringOption(reasonOpt).addBooleanOption(overrideOpt).addStringOption(overrideReasonOpt))
  .addSubcommand(s=>s.setName("escalate").setDescription("Send case to senior management").addStringOption(idOpt).addStringOption(reasonOpt))
- .addSubcommand(s=>s.setName("complete").setDescription("Finalize manual approval after verifying ban was lifted").addStringOption(idOpt))
+ .addSubcommand(s=>s.setName("complete").setDescription("Finalize manual approval after verifying ban was lifted").addStringOption(idOpt).addBooleanOption(overrideOpt).addStringOption(overrideReasonOpt))
  .addSubcommand(s=>s.setName("history").setDescription("List previous appeals for a Discord user ID").addStringOption(o=>o.setName("user-id").setDescription("Discord user ID").setRequired(true))),
  async execute(i){
   if(!i.inCachedGuild()||i.guild.id!==config.GUILD_ID){await i.reply({...quiet,content:"Appeal management is restricted to the configured FERAL server."});return;}
@@ -66,7 +69,14 @@ export const appealCommand:BotCommand={
   if(!openAppeal(a)){await i.editReply("This appeal is already resolved.");return;}
   if(["accept","deny","complete"].includes(sub)&&!resolver){await i.editReply("Appeal resolution permission required.");return;}
   if(["transfer","escalate"].includes(sub)&&!manager){await i.editReply("Appeal manager permission required.");return;}
-  if(["accept","deny","complete","claim","requestinfo"].includes(sub)&&a.originalModerator===i.user.id){await i.editReply("A different staff member must review and decide this appeal.");return;}
+  // Overrides apply only to the original moderator conflict, not applicant self-review.
+  const conflictAction=conflictActions.has(sub);
+  const override=conflictAction&&i.options.getBoolean("override")===true;
+  const overrideReason=conflictAction?i.options.getString("override-reason")?.trim():undefined;
+  if(conflictAction&&a.userId===i.user.id){await i.editReply("You cannot review your own appeal.");return;}
+  if(conflictAction&&a.originalModerator===i.user.id&&!override){await i.editReply("A different staff member must review and decide this appeal. Owners and administrators may explicitly set override:True with an override-reason.");return;}
+  if(override&&(!overrideReason||overrideReason.length<5)){await i.editReply("An internal override justification of at least 5 characters is required.");return;}
+  if(override&&a.originalModerator!==i.user.id){await i.editReply("No original-moderator conflict exists; run the command without override.");return;}
   if(["accept","deny","requestinfo"].includes(sub)&&a.reviewerId!==i.user.id&&!manager){await i.editReply("Claim this appeal before taking action.");return;}
   const lock=guild.id+":"+id,memberLock=guild.id+":"+a.userId;
   if(appealLocks.has(lock)||moderationLocks.has(memberLock)){await i.editReply("An action is already in progress.");return;}
@@ -75,6 +85,15 @@ export const appealCommand:BotCommand={
    const fresh=(await getAppeals(guild.id)).appeals[id];
    if(!fresh||!openAppeal(fresh))throw new Error("This appeal is already resolved.");
    a=fresh;
+   if(conflictAction&&a.userId===i.user.id)throw new Error("You cannot review your own appeal.");
+   if(override){
+    const actor=await guild.members.fetch({user:i.user.id,force:true});
+    if(actor.id!==guild.ownerId&&!actor.permissions.has(P.Administrator))throw new Error("Only the server owner or members with Discord Administrator permission may override.");
+    if(a.originalModerator!==i.user.id)throw new Error("No original-moderator conflict exists.");
+    if(sub==="accept"&&!i.options.getBoolean("confirm",true))throw new Error("Approval cancelled.");
+    // Persist the explicit justification before permitting any conflicted action.
+    await recordAction(guild.id,{actorId:i.user.id,targetId:a.userId,action:"appeal.conflict-override",reason:"Attempted "+sub+" on appeal "+id+" | Justification: "+overrideReason,outcome:"succeeded",linkedCase:a.caseId});
+   }else if(conflictAction&&a.originalModerator===i.user.id)throw new Error("A different staff member must review and decide this appeal.");
    if(["accept","deny","requestinfo"].includes(sub)&&a.reviewerId!==i.user.id&&!manager)throw new Error("Reviewer assignment changed; claim the appeal first.");
    if(sub==="accept"){
     if(!i.options.getBoolean("confirm",true))throw new Error("Approval cancelled.");
@@ -118,7 +137,7 @@ export const appealCommand:BotCommand={
     });
     await i.editReply("Appeal "+sub+" recorded.");
    }
-   await recordAction(guild.id,{actorId:i.user.id,targetId:a.userId,action:"appeal."+sub,reason:id+(sub==="escalate"?" | "+i.options.getString("reason",true):""),outcome:"succeeded",linkedCase:a.caseId});
+   await recordAction(guild.id,{actorId:i.user.id,targetId:a.userId,action:"appeal."+sub,reason:id+(sub==="escalate"?" | "+i.options.getString("reason",true):"")+(override?" | Administrator conflict override: "+overrideReason:""),outcome:"succeeded",linkedCase:a.caseId});
   }catch(error){console.error("[appeal command]",error instanceof Error?error.name:"error");await i.editReply("Appeal action could not be completed. "+(error instanceof Error?error.message:"Review logs."));}
   finally{appealLocks.delete(lock);moderationLocks.delete(memberLock);}
  }
