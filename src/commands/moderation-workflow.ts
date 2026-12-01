@@ -1,0 +1,131 @@
+import { AttachmentBuilder, PermissionFlagsBits as P, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
+import type { BotCommand } from "../lib/command.js";
+import { changePolicy, getPolicy, hasScope, requireOwner, requireStaff, type Scope } from "../lib/permissions.js";
+import { activeWarnings, getAudit, recordAction, roleIsSafe, syncGuildWarnings } from "../features/moderation-workflow.js";
+import { getModNotes } from "../features/modnotes.js";
+
+const choices = [
+  {name:"All moderation",value:"moderation.all"}, {name:"Audit reader",value:"audit.read"},
+  {name:"Event host",value:"events.host"}, {name:"Event manager",value:"events.manage"},
+  {name:"Staff availability",value:"availability.self"},
+];
+const quiet = {ephemeral:true, allowedMentions:{parse:[] as never[]}};
+async function showFile(i:ChatInputCommandInteraction, title:string, body:string, name:string):Promise<void> {
+  if(body.length<1700) await i.reply({...quiet,content:title+"\n"+body});
+  else await i.reply({...quiet,content:title,files:[new AttachmentBuilder(Buffer.from(body),{name})]});
+}
+export const permissionsCommand:BotCommand={
+  data:new SlashCommandBuilder().setName("permissions").setDescription("Configure Keystone role scopes").setDMPermission(false)
+    .setDefaultMemberPermissions(P.Administrator)
+    .addSubcommand(s=>s.setName("add").setDescription("Grant a role a scope").addRoleOption(o=>o.setName("role").setDescription("Role").setRequired(true)).addStringOption(o=>o.setName("scope").setDescription("Permission scope").setRequired(true).addChoices(...choices)))
+    .addSubcommand(s=>s.setName("remove").setDescription("Remove a role from whitelist").addRoleOption(o=>o.setName("role").setDescription("Role").setRequired(true)))
+    .addSubcommand(s=>s.setName("list").setDescription("View role scopes"))
+    .addSubcommand(s=>s.setName("check").setDescription("Inspect member scopes").addUserOption(o=>o.setName("member").setDescription("Member").setRequired(true)))
+    .addSubcommand(s=>s.setName("reset").setDescription("Reset to native permission fallback").addBooleanOption(o=>o.setName("confirm").setDescription("Confirm reset").setRequired(true))),
+  async execute(i){
+    if(!i.inCachedGuild()||!(await requireOwner(i)))return;
+    const sub=i.options.getSubcommand(), guild=i.guild, policy=await getPolicy(guild.id);
+    if(sub==="list"||sub==="check"){
+      const member=sub==="check"?await guild.members.fetch(i.options.getUser("member",true).id):null;
+      const roles=Object.entries(policy.roles).filter(([id])=>!member||member.roles.cache.has(id));
+      await showFile(i,member?"Effective configured scopes for "+member.user.tag:"Configured role scopes",roles.map(([id,scopes])=>"<@&"+id+">: "+scopes.join(", ")).join("\n")||"No matching role scopes. "+(!policy.configured?"Native moderation fallback is enabled.":"Whitelist is enforced; administrators and owner retain access."),"permissions.txt");return;
+    }
+    if(sub==="reset"){
+      if(!i.options.getBoolean("confirm",true)){await i.reply({...quiet,content:"Reset cancelled."});return;}
+      await changePolicy(guild.id,p=>{p.roles={};p.configured=false;});
+    }else{
+      const role=i.options.getRole("role",true);
+      if(sub==="add"){
+        const scope=i.options.getString("scope",true) as Scope;
+        if(!choices.some(c=>c.value===scope)||policy.warningRoleId===role.id||!(await roleIsSafe(guild,role))){await i.reply({...quiet,content:"This role is not safe to whitelist; remove it from public/automatic role systems first."});return;}
+        await changePolicy(guild.id,p=>{p.configured=true;p.roles[role.id]=[...new Set([...(p.roles[role.id]??[]),scope])];});
+      }else await changePolicy(guild.id,p=>{p.configured=true;delete p.roles[role.id];});
+    }
+    await recordAction(guild.id,{actorId:i.user.id,action:"permissions."+sub,reason:sub==="reset"?"Reset":i.options.getRole("role",true).id,outcome:"succeeded"});
+    await i.reply({...quiet,content:"Permission configuration updated. Discord command visibility is controlled separately in Server Settings → Integrations."});
+  }
+};
+export const warningRoleCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("warningrole").setDescription("Manage the two-active-warning role").setDMPermission(false).setDefaultMemberPermissions(P.Administrator)
+ .addSubcommand(s=>s.setName("set").setDescription("Configure warning role").addRoleOption(o=>o.setName("role").setDescription("Warning role").setRequired(true)))
+ .addSubcommand(s=>s.setName("remove").setDescription("Disable warning role and remove it from holders"))
+ .addSubcommand(s=>s.setName("status").setDescription("View configuration"))
+ .addSubcommand(s=>s.setName("sync").setDescription("Reconcile active warning roles")),
+ async execute(i){
+   if(!i.inCachedGuild()||!(await requireOwner(i)))return;
+   const sub=i.options.getSubcommand(), guild=i.guild, policy=await getPolicy(guild.id);
+   if(sub==="status"){await i.reply({...quiet,content:"Warning role: "+(policy.warningRoleId?"<@&"+policy.warningRoleId+">":"Not configured")+"\n2 active warnings = role; 3 = ban."});return;}
+   await i.deferReply({ephemeral:true});
+   if(sub==="set"){
+     const role=i.options.getRole("role",true);
+     if(!(await roleIsSafe(guild,role,true))){await i.editReply("Choose a non-privileged role below Keystone's role, not used by self roles, mappings, staff or leveling.");return;}
+     if(policy.warningRoleId&&policy.warningRoleId!==role.id){await i.editReply("Remove the existing warning role first.");return;}
+     await changePolicy(guild.id,p=>{p.warningRoleId=role.id;});
+   }
+   if(sub==="remove"){
+     if(policy.warningRoleId){
+       const role=await guild.roles.fetch(policy.warningRoleId);
+       if(role){
+         if(!(await roleIsSafe(guild,role,true))){await i.editReply("Role no longer safe to manage. Server owner must review its permissions.");return;}
+         await guild.members.fetch();
+         let failed=0;
+         for(const member of role.members.values())await member.roles.remove(role,"Warning role disabled").catch(()=>{failed++;});
+         if(failed){await i.editReply("Could not remove the role from "+failed+" members. Configuration retained; retry after checking permissions.");return;}
+       }
+       await changePolicy(guild.id,p=>{delete p.warningRoleId;});
+     }
+   }
+   const failures=sub==="remove"?0:await syncGuildWarnings(guild);
+   await recordAction(guild.id,{actorId:i.user.id,action:"warningrole."+sub,reason:"Warning role configuration",outcome:failures?"failed":"succeeded"});
+   await i.editReply("Warning role "+sub+" complete. Reconciliation failures: "+failures+".");
+ }
+};
+const line=(a:Awaited<ReturnType<typeof getAudit>>[number])=>new Date(a.at).toISOString()+" | "+a.id+" | "+a.action+" | "+a.outcome+" | staff "+a.actorId+" | target "+(a.targetId??"—")+" | "+a.reason+(a.dmDelivered===undefined?"":" | DM delivered: "+a.dmDelivered);
+export const historyCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("history").setDescription("View private moderation history").setDMPermission(false)
+ .addUserOption(o=>o.setName("user").setDescription("Member"))
+ .addStringOption(o=>o.setName("user-id").setDescription("Discord user ID"))
+ .addStringOption(o=>o.setName("type").setDescription("Filter action (e.g. warning, timeout, note, dm)"))
+ .addStringOption(o=>o.setName("status").setDescription("Filter warning status").addChoices({name:"Active",value:"active"},{name:"Expired",value:"expired"},{name:"Revoked",value:"revoked"})),
+ async execute(i){
+  if(!i.inCachedGuild()||!(await requireStaff(i)))return;
+  const id=i.options.getUser("user")?.id??i.options.getString("user-id");
+  if(!id||!/^\d{17,20}$/.test(id)){await i.reply({...quiet,content:"Supply a valid member or Discord user ID."});return;}
+  const type=i.options.getString("type")?.toLowerCase(), status=i.options.getString("status");
+  const notes=await getModNotes(i.guild.id,id), active=new Set(activeWarnings(notes).map(n=>n.id));
+  const audit=await getAudit(i.guild.id);
+  const rows=notes.filter(n=>!audit.some(a=>a.linkedCase===n.id&&a.targetId===id)).map(n=>{
+    const state=n.kind==="warning"?(active.has(n.id)?"active":notes.some(x=>x.kind==="note"&&x.text.startsWith("Revoked warning "+n.id+". Reason:"))?"revoked":"expired"):"recorded";
+    return {at:n.createdAt,type:n.kind,status:state,text:new Date(n.createdAt).toISOString()+" | "+n.id+" | "+n.kind+" | "+state+" | staff "+n.moderatorId+" | "+n.text};
+  });
+  for(const a of audit.filter(a=>a.targetId===id)){
+    const note=notes.find(n=>n.id===a.linkedCase&&n.kind==="warning");
+    const state=note?(active.has(note.id)?"active":notes.some(x=>x.text.startsWith("Revoked warning "+note.id+". Reason:"))?"revoked":"expired"):a.outcome;
+    rows.push({at:a.at,type:a.action,status:state,text:line(a)+(note?" | "+state+" | "+note.text:"")});
+  }
+  const result=rows.filter(r=>(!type||r.type===type||r.type.startsWith(type+"."))&&(!status||r.status===status)).sort((a,b)=>b.at-a.at);
+  await showFile(i,"**Moderation history for "+id+"** — "+active.size+" active warnings; "+result.length+" matching records",result.map(r=>r.text).join("\n\n")||"No matching records.","history-"+id+".txt");
+ }
+};
+export const caseCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("case").setDescription("Inspect a recorded moderation case").setDMPermission(false)
+ .addSubcommand(s=>s.setName("view").setDescription("View case details").addStringOption(o=>o.setName("id").setDescription("Case ID").setRequired(true))),
+ async execute(i){
+   if(!i.inCachedGuild()||!(await requireStaff(i)))return;
+   const id=i.options.getString("id",true), record=(await getAudit(i.guild.id)).find(a=>a.id===id||a.linkedCase===id);
+   if(!record?.targetId||!/^(warn|warning|unwarn|timeout|kick|ban|unban|softban|dm|note|forumrestrict)/.test(record.action)){await i.reply({...quiet,content:"No matching moderation case. Legacy notes can be viewed with /history."});return;}
+   await showFile(i,"**Moderation case**",line(record),"case.txt");
+ }
+};
+export const auditCommand:BotCommand={
+ data:new SlashCommandBuilder().setName("audit").setDescription("View recorded staff actions").setDMPermission(false)
+ .addUserOption(o=>o.setName("staff").setDescription("Filter by staff member"))
+ .addStringOption(o=>o.setName("action").setDescription("Filter by action")),
+ async execute(i){
+   if(!i.inCachedGuild())return;
+   if(!(await hasScope(i,"audit.read"))){await i.reply({...quiet,content:"Audit access required."});return;}
+   const staff=i.options.getUser("staff")?.id,action=i.options.getString("action");
+   const records=(await getAudit(i.guild.id)).filter(a=>(!staff||a.actorId===staff)&&(!action||a.action===action)).reverse();
+   await showFile(i,"**Staff audit — "+records.length+" entries**",records.map(line).join("\n\n")||"No matching entries.","audit.txt");
+ }
+};
