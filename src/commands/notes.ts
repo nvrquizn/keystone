@@ -19,7 +19,9 @@ export const notesCommand: BotCommand = {
     const sub = interaction.options.getSubcommand();
     if (sub === "add") {
       const user = interaction.options.getUser("user", true);
-      const note = await addModNote(interaction.guild.id, user.id, interaction.user.id, interaction.options.getString("note", true), "note");
+      const body=interaction.options.getString("note",true);
+      if (/^\s*Revoked warning\b/i.test(body)) { await interaction.reply({content:"Use /unwarn to revoke a warning.",ephemeral:true});return; }
+      const note = await addModNote(interaction.guild.id, user.id, interaction.user.id, body, "note");
       await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"note",reason:note.text,outcome:"succeeded",linkedCase:note.id});
       await interaction.reply({ content: `Note added with ID \`${note.id}\`.`, ephemeral: true });
     } else if (sub === "list") {
