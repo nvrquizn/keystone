@@ -1,3 +1,5 @@
+import { requireStaff, canTarget } from "../lib/permissions.js";
+import { recordAction } from "../features/moderation-workflow.js";
 import {
   ChannelType, EmbedBuilder, MessageFlags, PermissionFlagsBits as P, SlashCommandBuilder,
 } from "discord.js";
@@ -18,7 +20,7 @@ export const forumRestrictCommand: BotCommand = {
     .setName("forumrestrict")
     .setDescription("Temporarily prevent posting and replying in Game Ideas and Bug Reports.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(P.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addSubcommand(sub => sub.setName("setup")
       .setDescription("Configure the two forums (administrators only).")
       .addChannelOption(o => o.setName("ideas")
@@ -44,10 +46,7 @@ export const forumRestrictCommand: BotCommand = {
       .setDescription("List active forum restrictions and their expiry times.")),
   async execute(i) {
     if (!i.inCachedGuild()) return;
-    if (!i.memberPermissions?.has(P.ModerateMembers) && !i.memberPermissions?.has(P.Administrator)) {
-      await i.reply({ content: "Moderator permission required.", flags: ephemeral });
-      return;
-    }
+    if (!(await requireStaff(i))) return;
     const sub = i.options.getSubcommand();
     await i.deferReply({ flags: ephemeral });
 
@@ -92,6 +91,7 @@ export const forumRestrictCommand: BotCommand = {
     }
 
     const user = i.options.getUser("user", true);
+    if (user.bot || !(await canTarget(i,user.id))) { await i.editReply("You cannot moderate that member."); return; }
     if (sub === "add") {
       const durationText = i.options.getString("duration", true);
       const durationMs = parseForumRestrictionDuration(durationText);
@@ -118,6 +118,7 @@ export const forumRestrictCommand: BotCommand = {
             "\nYou can still view the forums and use other channels, subject to their usual permissions.",
           allowedMentions: { parse: [] },
         }).then(() => true).catch(() => false);
+        await recordAction(i.guild.id,{actorId:i.user.id,targetId:user.id,action:"forumrestrict.add",reason:reason+" | expires "+new Date(record.expiresAt).toISOString(),outcome:"succeeded",dmDelivered:sent});
         await sendLog(i.guild, "moderation", new EmbedBuilder().setColor(0xe6a45f)
           .setTitle("Forum restriction applied")
           .addFields(
@@ -157,6 +158,7 @@ export const forumRestrictCommand: BotCommand = {
             "'s Game Ideas and Bug Reports forums has been lifted.\nReason: " + reason,
           allowedMentions: { parse: [] },
         }).then(() => true).catch(() => false);
+        await recordAction(i.guild.id,{actorId:i.user.id,targetId:user.id,action:"forumrestrict.lift",reason,outcome:"succeeded",dmDelivered:sent});
         await sendLog(i.guild, "moderation", new EmbedBuilder().setColor(0x76a889)
           .setTitle("Forum restriction lifted")
           .addFields(
