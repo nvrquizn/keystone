@@ -1,13 +1,14 @@
 import {
-  ChannelType,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
   EmbedBuilder,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { requireStaff } from "../lib/permissions.js";
+import { requireStaff, canTarget } from "../lib/permissions.js";
 import { sendLog } from "../lib/logging.js";
-import { addModNote } from "../features/modnotes.js";
+import { activeWarnings, recordAction, syncWarningRole } from "../features/moderation-workflow.js";
+import { addModNote, getModNotes } from "../features/modnotes.js";
 import { parseDuration } from "../lib/time.js";
 
 const DAY_MS = 86_400_000;
@@ -43,7 +44,7 @@ export const warnCommand: BotCommand = {
     .setName("warn")
     .setDescription("Record a warning for a member.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member").setRequired(true),
     )
@@ -60,55 +61,60 @@ export const warnCommand: BotCommand = {
           { name: "3 months", value: "3" },
           { name: "Never", value: "never" },
         ),
-    ),
+    )
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
-
-    const user = interaction.options.getUser("user", true);
-    const reason = interaction.options.getString("reason", true);
-    const expiryChoice = interaction.options.getString("expires", true);
-    const expiresAt = warningExpiryFromChoice(expiryChoice);
-    const expiryText = expiresAt ? discordTimestamp(expiresAt) : "Never";
-
-    // Keep the expiry in the stored moderation record even with the current
-    // mod-note storage format. The original warning remains in the audit trail.
-    const storedReason = `${reason}\nExpires: ${expiresAt?.toISOString() ?? "Never"}`;
-    const note = await addModNote(
-      interaction.guild.id,
-      user.id,
-      interaction.user.id,
-      storedReason,
-      "warning",
-    );
-
-    const delivered = await sendStaffDM(
-      user,
-      `**You have received a warning in ${interaction.guild.name}.**\n` +
-      `Reason: ${reason}\n` +
-      `Expires: ${expiryText}\n` +
-      `Record ID: ${note.id}`,
-    );
-
-    await sendLog(
-      interaction.guild,
-      "moderation",
-      new EmbedBuilder()
-        .setColor(0xe86767)
-        .setTitle("Member warned")
-        .addFields(
-          { name: "Member", value: `${user.tag} (${user.id})` },
-          { name: "Moderator", value: `${interaction.user.tag} (${interaction.user.id})` },
-          { name: "Reason", value: reason },
-          { name: "Expires", value: expiryText },
-          { name: "Record ID", value: note.id },
-          { name: "DM delivered", value: delivered ? "Yes" : "No" },
-        )
-        .setTimestamp(),
-    );
-
-    await interaction.reply({
-      content: `Warning recorded for ${user.tag}. Record ID: **${note.id}**.${dmResultSuffix(delivered)}`,
-    });
+    const guild = interaction.guild;
+    const user = interaction.options.getUser("user",true);
+    if (!(await canTarget(interaction,user.id)) || user.bot) {
+      await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return;
+    }
+    const member = await guild.members.fetch(user.id).catch(()=>null);
+    if (!member) { await interaction.reply({content:"The member must be in the server.",ephemeral:true}); return; }
+    const reason=interaction.options.getString("reason",true);
+    const expiry=warningExpiryFromChoice(interaction.options.getString("expires",true));
+    const before=activeWarnings(await getModNotes(guild.id,user.id));
+    const finalStrike=before.length>=2;
+    if (finalStrike) {
+      if (!member.bannable) { await interaction.reply({content:"This warning would trigger a ban, but Keystone cannot ban this member.",ephemeral:true}); return; }
+      const confirmId="warning:confirm:"+interaction.id, cancelId="warning:cancel:"+interaction.id;
+      const message=await interaction.reply({content:`**Final strike:** ${user.tag} has ${before.length} active warnings. Issuing this warning will permanently ban them. Confirm?`,ephemeral:true,fetchReply:true,components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(confirmId).setLabel("Confirm warning & ban").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId(cancelId).setLabel("Cancel").setStyle(ButtonStyle.Secondary))]});
+      const click=await message.awaitMessageComponent({filter:b=>b.user.id===interaction.user.id&&(b.customId===confirmId||b.customId===cancelId),time:60_000}).catch(()=>null);
+      if(!click||click.customId===cancelId){
+        if(click)await click.deferUpdate();
+        await interaction.editReply({content:"Warning cancelled.",components:[]});return;
+      }
+      await click.deferUpdate();
+      if(!(await canTarget(interaction,user.id))){await interaction.editReply({content:"Target hierarchy changed. Warning cancelled.",components:[]});return;}
+      // Revalidate scope without using requireStaff, which would issue a second reply.
+      const {hasScope}=await import("../lib/permissions.js");
+      if(!(await hasScope(interaction,"moderation.all"))){await interaction.editReply({content:"Your permissions changed. Warning cancelled.",components:[]});return;}
+      const current=activeWarnings(await getModNotes(guild.id,user.id));
+      if(current.map(n=>n.id).sort().join(",")!==before.map(n=>n.id).sort().join(",")){await interaction.editReply({content:"Warning count changed. Run /warn again.",components:[]});return;}
+      await interaction.editReply({content:"Processing confirmed warning…",components:[]});
+    } else await interaction.deferReply({ephemeral:true});
+    const note=await addModNote(guild.id,user.id,interaction.user.id,reason+"\nExpires: "+(expiry?.toISOString()??"Never"),"warning");
+    const delivered=await sendStaffDM(user,`**You have received a warning in ${guild.name}.**\nReason: ${reason}\nExpires: ${expiry?discordTimestamp(expiry):"Never"}\nRecord ID: ${note.id}`);
+    await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"warning",reason,outcome:"succeeded",dmDelivered:delivered,linkedCase:note.id,incident:interaction.options.getString("incident")??undefined});
+    let suffix="";
+    if(finalStrike){
+      const banReason="Three or more active warnings (final warning "+note.id+")";
+      try {
+        await guild.members.ban(user.id,{reason:banReason,deleteMessageSeconds:0});
+        const banDm=await sendStaffDM(user,`**You have been permanently banned from ${guild.name}.**\nReason: ${banReason}`);
+        const ban=await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:"succeeded",dmDelivered:banDm,linkedCase:note.id});
+        suffix=" Permanent ban completed. Ban case: "+ban.id+".";
+      } catch(error) {
+        console.error("[final strike]",error);
+        await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:"failed",linkedCase:note.id});
+        suffix=" **AUTOMATIC BAN FAILED. Staff must review immediately.**";
+      }
+    }else{
+      try {await syncWarningRole(guild,user.id);}catch(e){console.error("[warning-role]",e);suffix=" Warning saved, but role synchronization failed.";}
+    }
+    await interaction.editReply("Warning recorded for "+user.tag+". Record ID: "+note.id+"."+suffix+dmResultSuffix(delivered));
+    await sendLog(guild,"moderation",new EmbedBuilder().setTitle(finalStrike?"Final warning issued":"Member warned").setDescription((reason+"\nRecord: "+note.id+suffix).slice(0,4000)).addFields({name:"Member",value:user.tag+" ("+user.id+")"},{name:"Moderator",value:interaction.user.tag+" ("+interaction.user.id+")"},{name:"Expires",value:expiry?discordTimestamp(expiry):"Never"}).setTimestamp());
   },
 };
 
@@ -117,7 +123,7 @@ export const unwarnCommand: BotCommand = {
     .setName("unwarn")
     .setDescription("Revoke a previously issued warning.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member whose warning is being revoked").setRequired(true),
     )
@@ -134,6 +140,9 @@ export const unwarnCommand: BotCommand = {
     const recordId = interaction.options.getString("record-id", true);
     const reason = interaction.options.getString("reason", true);
 
+    if (!(await canTarget(interaction,user.id))) { await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return; }
+    const records=await getModNotes(interaction.guild.id,user.id);
+    if(!records.some(n=>n.kind==="warning"&&n.id===recordId)||records.some(n=>n.kind==="note"&&n.text.startsWith("Revoked warning "+recordId+". Reason:"))){await interaction.reply({content:"Warning not found or already revoked.",ephemeral:true});return;}
     const reversal = await addModNote(
       interaction.guild.id,
       user.id,
@@ -149,6 +158,8 @@ export const unwarnCommand: BotCommand = {
       `Reason: ${reason}`,
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"unwarn",reason:reason,outcome:"succeeded",linkedCase:reversal.id,dmDelivered:delivered});
+    await syncWarningRole(interaction.guild,user.id).catch(e=>console.error("[warning-role]",e));
     await sendLog(
       interaction.guild,
       "moderation",
@@ -177,7 +188,7 @@ export const timeoutCommand: BotCommand = {
     .setName("timeout")
     .setDescription("Timeout a member.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member").setRequired(true),
     )
@@ -186,11 +197,13 @@ export const timeoutCommand: BotCommand = {
     )
     .addStringOption(o =>
       o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(1000),
-    ),
+    )
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
     const user = interaction.options.getUser("user", true);
+    if (user.bot || !(await canTarget(interaction,user.id))) { await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return; }
     const member = await interaction.guild.members.fetch(user.id).catch(() => null);
     if (!member) {
       return void await interaction.reply({
@@ -199,6 +212,7 @@ export const timeoutCommand: BotCommand = {
       });
     }
 
+    if (member.isCommunicationDisabled()) { await interaction.reply({content:"Member already has an active timeout; review it before applying another.",ephemeral:true}); return; }
     const durationText = interaction.options.getString("duration", true);
     const duration = parseDuration(durationText);
     if (!duration || duration > 28 * DAY_MS) {
@@ -219,6 +233,7 @@ export const timeoutCommand: BotCommand = {
       `Reason: ${reason}`,
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason:reason + ' | Duration: ' + durationText,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -246,17 +261,19 @@ export const kickCommand: BotCommand = {
     .setName("kick")
     .setDescription("Kick a member.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member").setRequired(true),
     )
     .addStringOption(o =>
       o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(1000),
-    ),
+    )
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
     const user = interaction.options.getUser("user", true);
+    if (user.bot || !(await canTarget(interaction,user.id))) { await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return; }
     const member = await interaction.guild.members.fetch(user.id).catch(() => null);
     if (!member?.kickable) {
       return void await interaction.reply({
@@ -277,6 +294,7 @@ export const kickCommand: BotCommand = {
 
     await member.kick(reason);
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason:reason,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -303,7 +321,7 @@ export const banCommand: BotCommand = {
     .setName("ban")
     .setDescription("Ban a member.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member").setRequired(true),
     )
@@ -324,15 +342,19 @@ export const banCommand: BotCommand = {
         .setDescription("Delete message history from the last 0-7 days")
         .setMinValue(0)
         .setMaxValue(7),
-    ),
+    )
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
     const user = interaction.options.getUser("user", true);
+    if (user.bot || !(await canTarget(interaction,user.id))) { await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return; }
     const reason = interaction.options.getString("reason", true);
     const appealable = interaction.options.getString("appealable", true) === "yes";
     const days = interaction.options.getInteger("delete-days") ?? 0;
 
+    const existingBan = await interaction.guild.bans.fetch(user.id).catch((e:unknown)=>{if((e as {code?:number}).code===10026)return null;throw e;});
+    if(existingBan){await interaction.reply({content:"This user is already banned.",ephemeral:true});return;}
     const existingMember = await interaction.guild.members.fetch(user.id).catch(() => null);
     if (existingMember && !existingMember.bannable) {
       return void await interaction.reply({
@@ -361,6 +383,7 @@ export const banCommand: BotCommand = {
       "note",
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -390,7 +413,7 @@ export const unbanCommand: BotCommand = {
     .setName("unban")
     .setDescription("Remove a user's server ban.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
+    .setDefaultMemberPermissions(null)
     .addStringOption(o =>
       o.setName("user-id").setDescription("Banned user's Discord ID").setRequired(true).setMinLength(17).setMaxLength(20),
     )
@@ -430,6 +453,7 @@ export const unbanCommand: BotCommand = {
       "note",
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:userId,action:"unban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -457,7 +481,7 @@ export const softbanCommand: BotCommand = {
     .setName("softban")
     .setDescription("Ban and immediately unban a user to remove recent messages.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("Member").setRequired(true),
     )
@@ -469,14 +493,18 @@ export const softbanCommand: BotCommand = {
         .setDescription("Delete message history from the last 0-7 days")
         .setMinValue(0)
         .setMaxValue(7),
-    ),
+    )
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
     const user = interaction.options.getUser("user", true);
+    if (user.bot || !(await canTarget(interaction,user.id))) { await interaction.reply({content:"You cannot moderate that member.",ephemeral:true}); return; }
     const reason = interaction.options.getString("reason", true);
     const days = interaction.options.getInteger("delete-days") ?? 1;
 
+    const existingBan = await interaction.guild.bans.fetch(user.id).catch((e:unknown)=>{if((e as {code?:number}).code===10026)return null;throw e;});
+    if(existingBan){await interaction.reply({content:"This user is already banned.",ephemeral:true});return;}
     const existingMember = await interaction.guild.members.fetch(user.id).catch(() => null);
     if (existingMember && !existingMember.bannable) {
       return void await interaction.reply({
@@ -496,6 +524,7 @@ export const softbanCommand: BotCommand = {
     try {
       await interaction.guild.members.unban(user.id, `Softban completed: ${reason}`);
     } catch (error) {
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason+" (unban failed; member still banned)",outcome:"failed",incident:interaction.options.getString("incident")??undefined});
       await sendLog(
         interaction.guild,
         "moderation",
@@ -533,6 +562,7 @@ export const softbanCommand: BotCommand = {
       "note",
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -561,7 +591,7 @@ export const dmCommand: BotCommand = {
     .setName("dm")
     .setDescription("Send a private staff message to a user through Keystone.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o =>
       o.setName("user").setDescription("User to message").setRequired(true),
     )
@@ -579,6 +609,7 @@ export const dmCommand: BotCommand = {
       `**Message from ${interaction.guild.name} Staff**\n${message}`,
     );
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"dm",reason:message,outcome:delivered?"succeeded":"failed",dmDelivered:delivered});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -612,7 +643,7 @@ export const purgeCommand: BotCommand = {
     .setName("purge")
     .setDescription("Delete recent messages from this channel, optionally from one user.")
     .setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDefaultMemberPermissions(null)
     .addIntegerOption(o =>
       o.setName("amount").setDescription("Number of recent messages to delete (1-100)").setRequired(true).setMinValue(1).setMaxValue(100),
     )
@@ -649,6 +680,7 @@ export const purgeCommand: BotCommand = {
 
     const deleted = await channel.bulkDelete(selected, true);
 
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user?.id,action:"purge",reason:reason + ' | Deleted: ' + deleted.size,outcome:"succeeded"});
     await sendLog(
       interaction.guild,
       "moderation",
