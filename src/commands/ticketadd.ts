@@ -16,36 +16,8 @@ import {
   requireStaff,
 } from "../lib/permissions.js";
 
-function looksLikeTicket(
-  channel: TextChannel,
-): boolean {
-  const label = (
-    channel.name +
-    " " +
-    (channel.topic ?? "") +
-    " " +
-    (channel.parent?.name ?? "")
-  ).toLowerCase();
-
-  if (
-    label.includes("ticket")
-  ) {
-    return true;
-  }
-
-  const everyone =
-    channel.permissionOverwrites
-      .cache
-      .get(
-        channel.guild.roles
-          .everyone.id,
-      );
-
-  return (
-    everyone?.deny.has(
-      PermissionFlagsBits.ViewChannel,
-    ) ?? false
-  );
+function looksLikeTicket(channel: TextChannel): boolean {
+  return /^FERAL ticket owner:\d+/.test(channel.topic ?? "");
 }
 
 export const ticketAddCommand:
@@ -57,9 +29,7 @@ export const ticketAddCommand:
       "Add a member to the current private ticket.",
     )
     .setDMPermission(false)
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ModerateMembers,
-    )
+    .setDefaultMemberPermissions(null)
     .addUserOption(option =>
       option
         .setName("user")
