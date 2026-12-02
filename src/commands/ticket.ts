@@ -1,7 +1,7 @@
 import { ChannelType, EmbedBuilder, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { hasScope } from "../lib/permissions.js";
-import { ticketPanelComponents, manageOwnerOnlyTicket } from "../features/tickets.js";
+import { ticketPanelComponents, manageOwnerOnlyTicket, startTicketProgress } from "../features/tickets.js";
 
 export const ticketCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("ticket").setDescription("Ticket system tools.")
@@ -19,10 +19,12 @@ export const ticketCommand: BotCommand = {
       const id = interaction.options.getString("channel-id",true);
       if (!/^\d{17,20}$/.test(id) || !interaction.options.getBoolean("confirm",true)) return void await interaction.reply({content:"Supply a valid ticket channel ID and confirm the action.",ephemeral:true});
       await interaction.deferReply({ephemeral:true});
+      const progress=startTicketProgress(text=>interaction.editReply(text),"checking confidential ticket");
       try {
-        await manageOwnerOnlyTicket(interaction.guild,id,interaction.user.id,sub==="owner-close"?"close":"delete");
+        await manageOwnerOnlyTicket(interaction.guild,id,interaction.user.id,sub==="owner-close"?"close":"delete",false,progress.update);
+        progress.stop();
         await interaction.editReply(sub==="owner-close"?"Confidential ticket closed; transcript archived to server owner.":"Confidential ticket deleted.");
-      } catch (error) { await interaction.editReply(error instanceof Error ? error.message : "Operation failed. Ticket was not deleted."); }
+      } catch (error) { progress.stop(); await interaction.editReply(error instanceof Error ? error.message : "Operation failed. Ticket was not deleted."); } finally {progress.stop();}
       return;
     }
     if (!(await hasScope(interaction, "tickets.configure"))) return void await interaction.reply({content:"Ticket configuration permission required.",ephemeral:true});
