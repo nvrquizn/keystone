@@ -153,7 +153,7 @@ export async function syncOpenTicketRole(guild: Guild, roleId: string, channelId
       const required=[PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory];
       if(existing?.allow.has(required)&&!existing.deny.any(required)){result.unchanged++;continue;}
       if(!(await ticketRoleIds(guild,await getGuildSettings(guild.id))).includes(roleId)){result.skipped++;continue;}
-      await channel.permissionOverwrites.edit(role,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true},"Synchronize configured Keystone ticket role");
+      await channel.permissionOverwrites.edit(role,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true},{reason:"Synchronize configured Keystone ticket role"});
       result.updated++;
     }catch(error){result.failed++;console.warn("[tickets] role access sync failed",candidate.id,error instanceof Error?error.name:"error");}
     finally{ticketLocks.delete(candidate.id);}
