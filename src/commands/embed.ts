@@ -12,7 +12,7 @@ export const embedCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName("embed")
     .setDescription("Send a custom embed.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDefaultMemberPermissions(null)
     .addChannelOption(o => o.setName("channel").setDescription("Channel to send the embed in").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
     .addStringOption(o => o.setName("description").setDescription("Embed body").setRequired(true).setMaxLength(4000))
     .addStringOption(o => o.setName("title").setDescription("Optional title").setMaxLength(256))
