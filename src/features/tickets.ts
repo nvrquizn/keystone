@@ -26,6 +26,9 @@ export const TICKET_OWNER_ONLY_ID = "feral:ticket:owner-only";
 export const TICKET_DELETE_ID = "feral:ticket:delete";
 const CONFIRM_PREFIX = "feral:ticket:confirm:";
 const CANCEL_PREFIX = "feral:ticket:cancel:";
+const PRIVACY_CONFIRM_PREFIX = "feral:ticket:privacy-confirm:";
+const PRIVACY_CANCEL_PREFIX = "feral:ticket:privacy-cancel:";
+const pendingPrivacy = new Map<string,{channelId:string;userId:string;expires:number}>();
 export const ticketLocks = new Set<string>();
 const creationLocks = new Set<string>();
 type ArchiveRecord = { messageId: string; destinationId: string; privateTicket: boolean; archivedAt: number };
@@ -491,64 +494,59 @@ export function registerTicketInteractions(client: Client): void {
     const ownerId = ticketOwnerId(channel);
     const number = Number(ticketNumber(channel) ?? "0");
     const settings = await getGuildSettings(interaction.guild.id);
-    if (![TICKET_CLOSE_ID, TICKET_OWNER_ONLY_ID, TICKET_DELETE_ID].includes(interaction.customId) && !interaction.customId.startsWith(CONFIRM_PREFIX) && !interaction.customId.startsWith(CANCEL_PREFIX)) return;
+    if (![TICKET_CLOSE_ID, TICKET_OWNER_ONLY_ID, TICKET_DELETE_ID].includes(interaction.customId) && !interaction.customId.startsWith(CONFIRM_PREFIX) && !interaction.customId.startsWith(CANCEL_PREFIX) && !interaction.customId.startsWith(PRIVACY_CONFIRM_PREFIX) && !interaction.customId.startsWith(PRIVACY_CANCEL_PREFIX)) return;
     const actor = await interaction.guild.members.fetch({user: interaction.user.id, force: true});
     const staff = await ticketAuthorized(actor, settings, "tickets.manage");
 
     if (interaction.customId === TICKET_OWNER_ONLY_ID) {
-      if (isClosed(channel) || ticketLocks.has(channel.id) || interaction.user.id !== ownerId) {
-        return void await interaction.reply({
-          content: "Only the ticket owner can enable Owner Only mode.",
-          ephemeral: true,
-        });
+      if (interaction.user.id !== ownerId || isClosed(channel) || isOwnerOnly(channel) || ticketLocks.has(channel.id) || await hasTicketArchive(channel)) {
+        return void await interaction.reply({content:"Only the ticket creator can enable Owner Only mode on an open, unarchived ticket.",ephemeral:true});
       }
-
-      if (await hasTicketArchive(channel)) return void await interaction.reply({content:"This ticket has an archived closure in progress. Finish closing it before changing privacy.",ephemeral:true});
-      if (ticketLocks.has(channel.id)) return void await interaction.reply({content:"Another ticket operation is in progress.",ephemeral:true});
+      const token=crypto.randomUUID();
+      pendingPrivacy.set(token,{channelId:channel.id,userId:interaction.user.id,expires:Date.now()+60_000});
+      setTimeout(()=>pendingPrivacy.delete(token),60_000).unref();
+      await interaction.reply({
+        embeds:[new EmbedBuilder().setColor(0x8297ab).setTitle("Enable Owner Only mode?").setDescription("This option is reserved for sensitive matters that specifically require the server owner's involvement.\n\nEnabling it restricts ordinary staff access and may significantly increase response times due to the owner's limited availability. Discord administrators retain platform-level access.\n\nFor general support, player reports, moderation inquiries and bug reports, please retain standard ticket access.\n\nAre you sure you wish to proceed?")],
+        components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(PRIVACY_CONFIRM_PREFIX+token).setLabel("Enable Owner Only").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId(PRIVACY_CANCEL_PREFIX+token).setLabel("Cancel").setStyle(ButtonStyle.Secondary))],
+        ephemeral:true
+      });
+      return;
+    }
+    if (interaction.customId.startsWith(PRIVACY_CONFIRM_PREFIX)||interaction.customId.startsWith(PRIVACY_CANCEL_PREFIX)) {
+      const cancel=interaction.customId.startsWith(PRIVACY_CANCEL_PREFIX);
+      const token=interaction.customId.slice((cancel?PRIVACY_CANCEL_PREFIX:PRIVACY_CONFIRM_PREFIX).length);
+      const request=pendingPrivacy.get(token);
+      if (!request||request.expires<Date.now()||request.channelId!==channel.id||request.userId!==interaction.user.id) {
+        return void await interaction.reply({content:"This confirmation is expired or unauthorized. Press Owner Only again.",ephemeral:true});
+      }
+      pendingPrivacy.delete(token);
+      if(cancel){await interaction.update({content:"Owner Only mode cancelled. Ticket access is unchanged.",embeds:[],components:[]});return;}
+      if(ticketLocks.has(channel.id)){await interaction.update({content:"Another ticket operation is running. Try again after it finishes.",embeds:[],components:[]});return;}
       ticketLocks.add(channel.id);
       try {
-      await interaction.deferUpdate();
-      await channel.fetch(true);
-      if (isClosed(channel) || await hasTicketArchive(channel)) throw new Error("Ticket closure already started.");
-      // Mark private first so a partial permission failure cannot route a transcript to the regular archive.
-      await channel.setTopic(buildTopic(ownerId!, number, false, true));
-      // Remove all extra access grants, including individually added members.
-      for (const overwrite of channel.permissionOverwrites.cache.values()) {
-        if ([ownerId, interaction.guild.ownerId, interaction.guild.members.me?.id, interaction.guild.roles.everyone.id].includes(overwrite.id)) continue;
-        await channel.permissionOverwrites.delete(overwrite.id);
-      }
-      await channel.permissionOverwrites.edit(interaction.guild.roles.everyone.id, { ViewChannel: false });
-
-      await channel.permissionOverwrites.edit(
-        interaction.guild.ownerId,
-        {
-          ViewChannel: true,
-          SendMessages: true,
-          ReadMessageHistory: true,
-          ManageMessages: true,
-        },
-      );
-
-      await channel.setTopic(
-        buildTopic(ownerId!, number, false, true),
-      );
-
-      await interaction.editReply({ components: openControls(true) });
-
-      await channel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0x8297ab)
-            .setDescription(
-              "Owner Only mode enabled. Access is restricted to the ticket creator and server owner (Discord administrators retain platform-level access).",
-            ),
-        ],
-      });
-
-      } catch (error) {
-        console.error("[tickets] privacy change failed", error);
-        await interaction.followUp({content:"Privacy change failed or is incomplete. Contact the server owner.",ephemeral:true}).catch(() => undefined);
-      } finally { ticketLocks.delete(channel.id); }
+        await interaction.update({content:"Updating ticket privacy…",embeds:[],components:[]});
+        await channel.fetch(true);
+        const currentOwner=ticketOwnerId(channel), currentNumber=Number(ticketNumber(channel));
+        if(!currentOwner||currentOwner!==interaction.user.id||!Number.isSafeInteger(currentNumber)||currentNumber<1||isClosed(channel)||isOwnerOnly(channel)||await hasTicketArchive(channel)) throw new Error("Ticket is not eligible for privacy change.");
+        // Mark private first to keep all subsequent transcripts out of ordinary staff archives.
+        await channel.setTopic(buildTopic(currentOwner,currentNumber,false,true));
+        for(const overwrite of channel.permissionOverwrites.cache.values()){
+          if([currentOwner,interaction.guild.ownerId,interaction.guild.members.me?.id,interaction.guild.roles.everyone.id].includes(overwrite.id))continue;
+          await channel.permissionOverwrites.delete(overwrite.id);
+        }
+        await channel.permissionOverwrites.edit(interaction.guild.roles.everyone.id,{ViewChannel:false});
+        await channel.permissionOverwrites.edit(interaction.guild.ownerId,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true,ManageMessages:true});
+        const bot=await interaction.guild.members.fetchMe();
+        const recent=await channel.messages.fetch({limit:100});
+        for(const message of recent.values()){
+          if(message.author.id===bot.id&&message.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId===TICKET_OWNER_ONLY_ID)))await message.edit({components:openControls(true)}).catch(()=>undefined);
+        }
+        await channel.send({embeds:[new EmbedBuilder().setColor(0x8297ab).setDescription("Owner Only mode enabled. Access is restricted to the ticket creator and server owner (Discord administrators retain platform-level access).")],allowedMentions:{parse:[]}});
+        await interaction.editReply("Owner Only mode enabled.");
+      } catch(error) {
+        console.error("[tickets] privacy change failed",error);
+        await interaction.editReply("Privacy change failed or is incomplete. Contact the server owner.").catch(()=>undefined);
+      } finally {ticketLocks.delete(channel.id);}
       return;
     }
 
