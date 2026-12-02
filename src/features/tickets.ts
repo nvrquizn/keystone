@@ -128,6 +128,39 @@ function buildTopic(
   } privacy:${ownerOnly ? "owner-only" : "staff"}`;
 }
 
+// Repair only explicitly standard, open tickets. Never reopen a frozen or archived ticket.
+export async function syncOpenTicketRole(guild: Guild, roleId: string, channelId?: string): Promise<{updated:number;unchanged:number;skipped:number;failed:number}> {
+  const result={updated:0,unchanged:0,skipped:0,failed:0};
+  const settings=await getGuildSettings(guild.id);
+  if (!(await ticketRoleIds(guild,settings)).includes(roleId)) throw new Error("Role is not configured for standard ticket access.");
+  const role=await guild.roles.fetch(roleId);
+  if(!role||role.id===guild.id||role.managed) throw new Error("Choose a valid configured staff role.");
+  const channels=channelId?[await guild.channels.fetch(channelId,{force:true})]:[...(await guild.channels.fetch()).values()];
+  for(const candidate of channels){
+    if(!candidate||candidate.type!==ChannelType.GuildText||!candidate.topic?.startsWith("FERAL ticket owner:"))continue;
+    if(ticketLocks.has(candidate.id)){result.skipped++;continue;}
+    ticketLocks.add(candidate.id);
+    try{
+      const channel=await candidate.fetch(true);
+      const match=channel.topic?.match(/^FERAL ticket owner:(\d{17,20}) number:(\d+) status:open privacy:staff$/);
+      if(!match||channel.name.startsWith("closed-")||await hasTicketArchive(channel)){result.skipped++;continue;}
+      // A denied creator SendMessages bit signals a potentially interrupted closure.
+      // Do not restore staff writing access on a ticket that may be being archived.
+      const creatorOverwrite=channel.permissionOverwrites.cache.get(match[1]!);
+      if(!creatorOverwrite||!creatorOverwrite.allow.has(PermissionFlagsBits.SendMessages)||creatorOverwrite.deny.has(PermissionFlagsBits.SendMessages)){result.skipped++;continue;}
+      if(!channel.permissionOverwrites.cache.get(guild.id)?.deny.has(PermissionFlagsBits.ViewChannel)){result.skipped++;continue;}
+      const existing=channel.permissionOverwrites.cache.get(roleId);
+      const required=[PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory];
+      if(existing?.allow.has(required)&&!existing.deny.any(required)){result.unchanged++;continue;}
+      if(!(await ticketRoleIds(guild,await getGuildSettings(guild.id))).includes(roleId)){result.skipped++;continue;}
+      await channel.permissionOverwrites.edit(role,{ViewChannel:true,SendMessages:true,ReadMessageHistory:true},"Synchronize configured Keystone ticket role");
+      result.updated++;
+    }catch(error){result.failed++;console.warn("[tickets] role access sync failed",candidate.id,error instanceof Error?error.name:"error");}
+    finally{ticketLocks.delete(candidate.id);}
+  }
+  return result;
+}
+
 function openControls(ownerOnly = false) {
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
