@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 
-export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self" | "appeals.review" | "appeals.resolve" | "appeals.manage" | "tickets.access" | "tickets.manage" | "tickets.members" | "tickets.delete" | "tickets.configure" | "tickets.owner.manage";
+export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self" | "appeals.review" | "appeals.resolve" | "appeals.manage" | "tickets.access" | "tickets.manage" | "tickets.members" | "tickets.delete" | "tickets.configure" | "tickets.owner.manage" | "tickets.owner.admin-manage";
 export interface Policy { roles: Record<string, Scope[]>; configured?: boolean; warningRoleId?: string; }
 type Policies = { guilds: Record<string, Policy> };
 const empty: Policies = { guilds: {} };
@@ -24,6 +24,11 @@ export async function hasScope(interaction: ChatInputCommandInteraction, scope: 
 export async function memberHasScope(member: GuildMember, scope: Scope): Promise<boolean> {
   if (member.id === member.guild.ownerId) return true;
   if (scope === "tickets.owner.manage") {
+    const policy = await getPolicy(member.guild.id);
+    return member.roles.cache.some(role => role.id !== member.guild.id && (policy.roles[role.id]?.includes(scope) || (member.permissions.has(PermissionFlagsBits.Administrator) && policy.roles[role.id]?.includes("tickets.owner.admin-manage"))));
+  }
+  if (scope === "tickets.owner.admin-manage") {
+    if (!member.permissions.has(PermissionFlagsBits.Administrator)) return false;
     const policy = await getPolicy(member.guild.id);
     return member.roles.cache.some(role => role.id !== member.guild.id && policy.roles[role.id]?.includes(scope));
   }
