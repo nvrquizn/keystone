@@ -558,10 +558,10 @@ export function registerTicketInteractions(client: Client): void {
     const canDelete = privateTicket ? ownerManager : await ticketAuthorized(actor, settings, "tickets.delete");
     const deny = (content: string) => interaction.reply({ content, ephemeral: true });
     if (interaction.customId === TICKET_CLOSE_ID) {
-      if (!canClose || (isClosed(channel) && !await hasTicketArchive(channel))) {
-        await deny("You cannot close this ticket, or it is already closed.");
-        return;
-      }
+      if (!canClose) { await deny("You do not have permission to close this ticket."); return; }
+      if (!ownerId || !/^\d{17,20}$/.test(ownerId) || !Number.isSafeInteger(number) || number < 1) { await deny("Ticket metadata is missing or invalid. Ask the server owner to check the channel topic; no ticket data was changed."); return; }
+      if (ticketLocks.has(channel.id)) { await deny("Another ticket operation is already running. Do not press Close again until it finishes."); return; }
+      if (isClosed(channel) && !await hasTicketArchive(channel)) { await deny("This ticket is marked closed but has no verified archive. Ask the server owner to review it before deletion."); return; }
       const token = crypto.randomUUID();
       pendingClose.set(token, { channelId: channel.id, userId: interaction.user.id, expires: Date.now() + 60_000 });
       setTimeout(() => pendingClose.delete(token), 60_000).unref();
@@ -588,12 +588,25 @@ export function registerTicketInteractions(client: Client): void {
         await interaction.update({ content: "Closure cancelled.", components: [] });
         return;
       }
-      if (!ownerId || (isClosed(channel) && !await hasTicketArchive(channel)) || ticketLocks.has(channel.id)) {
-        await deny("This ticket is already closed or being processed.");
-        return;
+      // Confirm against current Discord metadata, not the possibly stale interaction cache.
+      await interaction.update({content:"Checking ticket status…",components:[]});
+      try { await channel.fetch(true); }
+      catch { await interaction.editReply("Could not refresh ticket status. No changes made; press Close to retry."); return; }
+      const freshOwnerId = ticketOwnerId(channel), freshNumber = Number(ticketNumber(channel));
+      if (!freshOwnerId || !/^\d{17,20}$/.test(freshOwnerId) || !Number.isSafeInteger(freshNumber) || freshNumber < 1) {
+        await interaction.editReply("Ticket metadata is missing or invalid. Ask the server owner to check the channel topic. No changes made."); return;
       }
+      if (freshOwnerId !== ownerId || freshNumber !== number) {
+        await interaction.editReply("Ticket metadata changed. Press Close again to confirm the current ticket."); return;
+      }
+      privateTicket = isOwnerOnly(channel);
+      const freshActor = await interaction.guild.members.fetch({user:interaction.user.id,force:true});
+      const authorized = interaction.user.id === freshOwnerId || (privateTicket ? await memberHasScope(freshActor,"tickets.owner.manage") : await ticketAuthorized(freshActor,await getGuildSettings(interaction.guild.id),"tickets.manage"));
+      if (!authorized) { await interaction.editReply("Your permission to close this ticket has changed."); return; }
+      if (isClosed(channel) && !await hasTicketArchive(channel)) { await interaction.editReply("Ticket is marked closed but has no verified archive. Contact the server owner before deleting it."); return; }
+      if (ticketLocks.has(channel.id)) { await interaction.editReply("Another closure, privacy change or deletion is already running for this ticket. No duplicate operation was started."); return; }
       if (privateTicket) {
-        await interaction.update({content:"Closing confidential ticket…",components:[]});
+        await interaction.editReply({content:"Closing confidential ticket…",components:[]});
         try { await manageOwnerOnlyTicket(interaction.guild,channel.id,interaction.user.id,"close",true); await interaction.editReply("Ticket closed. Transcript archived to server owner."); }
         catch { await interaction.editReply("Closure could not be completed. Ticket was not deleted; contact the server owner.").catch(()=>undefined); }
         return;
@@ -601,11 +614,14 @@ export function registerTicketInteractions(client: Client): void {
       ticketLocks.add(channel.id);
       let stage = "acknowledging confirmation";
       try {
-        await interaction.update({ content: "Closing ticket…", components: [] });
+        await interaction.editReply({ content: "Closing ticket…", components: [] });
         stage = "refreshing ticket authorization";
         await channel.fetch(true);
         privateTicket = isOwnerOnly(channel);
         if (privateTicket) throw new Error("Ticket is now Owner Only. Retry through the private ticket flow.");
+        if (ticketOwnerId(channel)!==freshOwnerId || Number(ticketNumber(channel))!==freshNumber) throw new Error("Ticket metadata changed.");
+        const finalActor=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
+        if (interaction.user.id!==freshOwnerId && !await ticketAuthorized(finalActor,await getGuildSettings(interaction.guild.id),"tickets.manage")) throw new Error("Permission changed.");
         stage = "checking archive state";
         const saved = (await readJson("ticket-archives", emptyArchives))[channel.id];
         if (saved && saved.privateTicket !== privateTicket) throw new Error("Archive privacy mismatch.");
@@ -635,7 +651,7 @@ export function registerTicketInteractions(client: Client): void {
           });
         }
         stage = "updating ticket status";
-        await channel.setTopic(buildTopic(ownerId, number, true, privateTicket) + " transcript:archived");
+        await channel.setTopic(buildTopic(freshOwnerId, freshNumber, true, privateTicket) + " transcript:archived");
         stage = "renaming ticket";
         await channel.setName(`closed-${channel.name.replace(/^(ticket|closed)-/, "")}`.slice(0, 100)).catch(error => console.warn("[tickets] rename failed", error));
         stage = "publishing deletion controls";
