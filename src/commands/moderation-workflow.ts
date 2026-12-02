@@ -1,6 +1,6 @@
 import { AttachmentBuilder, PermissionFlagsBits as P, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { changePolicy, getPolicy, hasScope, requireOwner, requireStaff, type Scope } from "../lib/permissions.js";
+import { changePolicy, getPolicy, hasScope, memberHasScope, requireOwner, requireStaff, type Scope } from "../lib/permissions.js";
 import { activeWarnings, getAudit, recordAction, roleIsSafe, syncGuildWarnings } from "../features/moderation-workflow.js";
 import { getModNotes } from "../features/modnotes.js";
 
@@ -27,9 +27,20 @@ export const permissionsCommand:BotCommand={
     if(!i.inCachedGuild()||!(await requireOwner(i)))return;
     const sub=i.options.getSubcommand(), guild=i.guild, policy=await getPolicy(guild.id);
     if(sub==="list"||sub==="check"){
-      const member=sub==="check"?await guild.members.fetch(i.options.getUser("member",true).id):null;
+      const member=sub==="check"?await guild.members.fetch({user:i.options.getUser("member",true).id,force:true}):null;
       const roles=Object.entries(policy.roles).filter(([id])=>!member||member.roles.cache.has(id));
-      await showFile(i,member?"Effective configured scopes for "+member.user.tag:"Configured role scopes",roles.map(([id,scopes])=>"<@&"+id+">: "+scopes.join(", ")).join("\n")||"No matching role scopes. "+(!policy.configured?"Native moderation fallback is enabled.":"Whitelist is enforced; administrators and owner retain access."),"permissions.txt");return;
+      if(member){
+        const permitted=await memberHasScope(member,"moderation.all");
+        const currentChannel=i.channelId?await guild.channels.fetch(i.channelId):null;
+        const channelPerms=currentChannel&&"permissionsFor" in currentChannel?currentChannel.permissionsFor(member):null;
+        const bot=await guild.members.fetchMe();
+        const commands=await guild.commands.fetch();
+        const core=["ban","kick","timeout","warn","unwarn","unban","softban","purge","slowmode","lockdown","unlockdown","ticketadd","sticky","embed"];
+        const commandLines=core.map(name=>{const command=commands.find(c=>c.name===name);return "/"+name+": "+(!command?"not registered":command.defaultMemberPermissions===null?"no native permission requirement":"native permission mask "+command.defaultMemberPermissions.bitfield.toString());});
+        const report=["Keystone moderation.all: "+(permitted?"ALLOWED":"DENIED"),"Matching role scopes: "+(roles.map(([id,scopes])=>id+": "+scopes.join(", ")).join("; ")||"none"),"Current channel: "+(currentChannel?.name??"unknown"),"Member can view channel: "+(channelPerms?.has(P.ViewChannel)??"unknown"),"Member Use Application Commands: "+(channelPerms?.has(P.UseApplicationCommands)??"unknown"),"Keystone bot permissions — Ban Members: "+bot.permissions.has(P.BanMembers)+"; Kick Members: "+bot.permissions.has(P.KickMembers)+"; Moderate Members: "+bot.permissions.has(P.ModerateMembers),"Registered commands:",...commandLines,"Discord Integrations role/channel overrides are separate; review them if a permitted member cannot invoke a command."].join("\n");
+        await showFile(i,"Permission diagnostics for "+member.user.tag,report,"permissions.txt");return;
+      }
+      await showFile(i,"Configured role scopes",roles.map(([id,scopes])=>"<@&"+id+">: "+scopes.join(", ")).join("\n")||"No matching role scopes. "+(!policy.configured?"Native moderation fallback is enabled.":"Whitelist is enforced; administrators and owner retain access."),"permissions.txt");return;
     }
     if(sub==="reset"){
       if(!i.options.getBoolean("confirm",true)){await i.reply({...quiet,content:"Reset cancelled."});return;}
