@@ -361,6 +361,37 @@ async function freezeTicket(channel: TextChannel, botId: string, guildOwnerId: s
   if (changed) await channel.permissionOverwrites.set(overwrites,"Freeze ticket participants before archiving");
 }
 
+// Explicit recovery for an interrupted pre-archive closure, never a closed/private ticket.
+export async function recoverOpenTicket(guild:Guild, channelId:string, actorId:string):Promise<number>{
+  if(ticketLocks.has(channelId)) throw new Error("A ticket operation is running. Do not recover it yet.");
+  ticketLocks.add(channelId);
+  try{
+    const actor=await guild.members.fetch({user:actorId,force:true});
+    if(actor.id!==guild.ownerId&&!actor.permissions.has(PermissionFlagsBits.Administrator))throw new Error("Administrator permission required.");
+    const channel=await guild.channels.fetch(channelId,{force:true});
+    if(!channel||channel.type!==ChannelType.GuildText)throw new Error("Choose a standard text ticket.");
+    const match=channel.topic?.match(/^FERAL ticket owner:(\d{17,20}) number:(\d+) status:open privacy:staff$/);
+    if(!match||channel.name.startsWith("closed-")||await hasTicketArchive(channel))throw new Error("Recovery refused: ticket is closed, confidential, archived or has nonstandard metadata.");
+    const lockdowns=await readJson<Record<string,unknown>>("keystone-lockdowns",{});
+    if(lockdowns[guild.id+":"+channelId])throw new Error("Recovery refused: a timed lockdown is recorded. Resolve that first.");
+    const creator=channel.permissionOverwrites.cache.get(match[1]!);
+    if(!creator||!creator.deny.has(FREEZE_MASK))throw new Error("No interrupted-closure freeze signature on the ticket creator. Use permission diagnostics to identify the actual denial.");
+    if(!channel.permissionOverwrites.cache.get(guild.id)?.deny.has(PermissionFlagsBits.ViewChannel))throw new Error("Recovery refused: ticket privacy is not correctly configured.");
+    const roles=new Set(await ticketRoleIds(guild,await getGuildSettings(guild.id)));
+    // Only restore the frozen creator and configured staff overwrites. Never clear unrelated member denies.
+    let restored=0;
+    const changes=[...channel.permissionOverwrites.cache.values()].map(o=>{
+      if((o.id!==match[1]&&!roles.has(o.id))||!o.deny.has(FREEZE_MASK))return {id:o.id,type:o.type,allow:o.allow.bitfield,deny:o.deny.bitfield};
+      restored++;
+      return {id:o.id,type:o.type,allow:o.allow.bitfield|PermissionFlagsBits.SendMessages,deny:o.deny.bitfield&~PermissionFlagsBits.SendMessages};
+    });
+    await recordAction(guild.id,{actorId,action:"ticket.recover-open.attempt",reason:"Channel ID: "+channelId,outcome:"succeeded"});
+    await channel.permissionOverwrites.set(changes,"Administrator recovery of interrupted ticket closure");
+    await recordAction(guild.id,{actorId,action:"ticket.recover-open",reason:"Channel ID: "+channelId+" | Restored overwrites: "+restored,outcome:"succeeded"});
+    return restored;
+  }finally{ticketLocks.delete(channelId);}
+}
+
 export function startTicketProgress(edit: (text: string) => Promise<unknown>, initial: string) {
   let current = initial, active = true, sending = false;
   const started = Date.now();
