@@ -21,7 +21,7 @@ export const embedCommand: BotCommand = {
     .addStringOption(o => o.setName("image").setDescription("Optional image URL"))
     .addStringOption(o => o.setName("thumbnail").setDescription("Optional thumbnail URL")),
   async execute(interaction) {
-    if (!(await requireStaff(interaction))) return;
+    if (!interaction.inCachedGuild() || !(await requireStaff(interaction))) return;
     const selectedChannel = interaction.options.getChannel("channel", true);
     const channel = await interaction.guild?.channels.fetch(selectedChannel.id);
     if (
@@ -31,6 +31,8 @@ export const embedCommand: BotCommand = {
     ) {
       return void await interaction.reply({ content: "Choose a server text channel.", ephemeral: true });
     }
+    const actor = await interaction.guild.members.fetch({user:interaction.user.id,force:true});
+    if (!channel.permissionsFor(actor)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages])) return void await interaction.reply({content:"You must be able to view and send messages in the selected channel.",ephemeral:true});
     const embed = new EmbedBuilder()
       .setColor(parseColor(interaction.options.getString("color")))
       .setDescription(interaction.options.getString("description", true));
