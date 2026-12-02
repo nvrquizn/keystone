@@ -2,6 +2,8 @@ import { AttachmentBuilder, PermissionFlagsBits as P, SlashCommandBuilder, type 
 import type { BotCommand } from "../lib/command.js";
 import { changePolicy, getPolicy, hasScope, memberHasScope, requireOwner, requireStaff, type Scope } from "../lib/permissions.js";
 import { activeWarnings, getAudit, recordAction, roleIsSafe, syncGuildWarnings } from "../features/moderation-workflow.js";
+import { hasTicketArchive, ticketLocks } from "../features/tickets.js";
+import { ChannelType } from "discord.js";
 import { getModNotes } from "../features/modnotes.js";
 
 const choices = [
@@ -34,11 +36,20 @@ export const permissionsCommand:BotCommand={
         const permitted=await memberHasScope(member,"moderation.all");
         const currentChannel=i.channelId?await guild.channels.fetch(i.channelId):null;
         const channelPerms=currentChannel&&"permissionsFor" in currentChannel?currentChannel.permissionsFor(member):null;
+        const channelDetails:string[]=[];
+        if(currentChannel?.type===ChannelType.GuildText){
+          const state=(id:string)=>{const o=currentChannel.permissionOverwrites.cache.get(id);return o?.deny.has(P.SendMessages)?"DENY":o?.allow.has(P.SendMessages)?"ALLOW":"INHERIT";};
+          channelDetails.push("Base role Send Messages: "+member.permissions.has(P.SendMessages),"@everyone overwrite: "+state(guild.id),...member.roles.cache.filter(r=>r.id!==guild.id).map(r=>"Role "+r.name+" ("+r.id+"): "+state(r.id)),"Member-specific overwrite: "+state(member.id));
+          if(currentChannel.topic?.startsWith("FERAL ticket owner:")){
+            const creator=currentChannel.topic.match(/owner:(\d+)/)?.[1];
+            channelDetails.push("Ticket status: "+(currentChannel.topic.includes("status:closed")?"closed":"open"),"Ticket privacy: "+(currentChannel.topic.includes("privacy:owner-only")?"owner-only":"standard"),"Creator Send Messages overwrite: "+(creator?state(creator):"unknown"),"Archive receipt or marker present: "+await hasTicketArchive(currentChannel),"Ticket operation in progress: "+ticketLocks.has(currentChannel.id));
+          }
+        }
         const bot=await guild.members.fetchMe();
         const commands=await guild.commands.fetch();
         const core=["ban","kick","timeout","warn","unwarn","unban","softban","purge","slowmode","lockdown","unlockdown","ticketadd","sticky","embed"];
         const commandLines=core.map(name=>{const command=commands.find(c=>c.name===name);return "/"+name+": "+(!command?"not registered":command.defaultMemberPermissions===null?"no native permission requirement":"native permission mask "+command.defaultMemberPermissions.bitfield.toString());});
-        const report=["Keystone moderation.all: "+(permitted?"ALLOWED":"DENIED"),"Matching role scopes: "+(roles.map(([id,scopes])=>id+": "+scopes.join(", ")).join("; ")||"none"),"Current channel: "+(currentChannel?.name??"unknown"),"Member can view channel: "+(channelPerms?.has(P.ViewChannel)??"unknown"),"Member can send messages: "+(channelPerms?.has(P.SendMessages)??"unknown"),"Member can read message history: "+(channelPerms?.has(P.ReadMessageHistory)??"unknown"),"Member currently timed out: "+member.isCommunicationDisabled(),"Member Use Application Commands: "+(channelPerms?.has(P.UseApplicationCommands)??"unknown"),"Keystone bot permissions — Ban Members: "+bot.permissions.has(P.BanMembers)+"; Kick Members: "+bot.permissions.has(P.KickMembers)+"; Moderate Members: "+bot.permissions.has(P.ModerateMembers),"Registered commands:",...commandLines,"Discord Integrations role/channel overrides are separate; review them if a permitted member cannot invoke a command."].join("\n");
+        const report=["Keystone moderation.all: "+(permitted?"ALLOWED":"DENIED"),"Matching role scopes: "+(roles.map(([id,scopes])=>id+": "+scopes.join(", ")).join("; ")||"none"),"Current channel: "+(currentChannel?.name??"unknown"),"Member can view channel: "+(channelPerms?.has(P.ViewChannel)??"unknown"),"Member can send messages: "+(channelPerms?.has(P.SendMessages)??"unknown"),"Member can read message history: "+(channelPerms?.has(P.ReadMessageHistory)??"unknown"),"Member currently timed out: "+member.isCommunicationDisabled(),"Member Use Application Commands: "+(channelPerms?.has(P.UseApplicationCommands)??"unknown"),"Keystone bot permissions — Ban Members: "+bot.permissions.has(P.BanMembers)+"; Kick Members: "+bot.permissions.has(P.KickMembers)+"; Moderate Members: "+bot.permissions.has(P.ModerateMembers),...channelDetails,"Registered commands:",...commandLines,"Discord Integrations role/channel overrides are separate; review them if a permitted member cannot invoke a command."].join("\n");
         await showFile(i,"Permission diagnostics for "+member.user.tag,report,"permissions.txt");return;
       }
       await showFile(i,"Configured role scopes",roles.map(([id,scopes])=>"<@&"+id+">: "+scopes.join(", ")).join("\n")||"No matching role scopes. "+(!policy.configured?"Native moderation fallback is enabled.":"Whitelist is enforced; administrators and owner retain access."),"permissions.txt");return;
