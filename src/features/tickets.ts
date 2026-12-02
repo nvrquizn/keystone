@@ -350,6 +350,8 @@ export async function manageOwnerOnlyTicket(guild: Guild, channelId: string, act
   ticketLocks.add(channelId);
   let authorized = false;
   let auditStarted = false;
+  let stage = "checking ticket and permissions";
+  let deleted = false;
   try {
     const actor = await guild.members.fetch({user:actorId, force:true});
     const channel = await guild.channels.fetch(channelId,{force:true});
@@ -358,34 +360,48 @@ export async function manageOwnerOnlyTicket(guild: Guild, channelId: string, act
     if (!ownerId || !Number.isSafeInteger(number) || number < 1) throw new Error("Invalid ticket metadata.");
     authorized = await memberHasScope(actor,"tickets.owner.manage") || (allowCreator && action==="close" && actorId===ownerId);
     if (!authorized) throw new Error("Owner Only ticket management permission required.");
-    const saved = (await readJson("ticket-archives",emptyArchives))[channelId];
+    stage = "checking archive receipt";
+    let saved = (await readJson("ticket-archives",emptyArchives))[channelId];
     if (saved && !saved.privateTicket) throw new Error("Archive privacy mismatch. Contact the server owner.");
+    if (action === "delete" && !isClosed(channel)) throw new Error("Ticket must be closed first.");
+    stage = "recording authorized attempt";
     // Record the authorized attempt before any irreversible action; omit creator and content.
     await recordAction(guild.id,{actorId,action:"ticket.owner."+action+".attempt",reason:"Confidential ticket channel ID: "+channelId,outcome:"succeeded"});
     auditStarted = true;
-    if (action === "delete") {
-      if (!isClosed(channel) || !saved?.privateTicket) throw new Error("Close and archive this ticket to the owner before deletion.");
-      // Verify current authorization immediately before deleting.
-      if (!(await memberHasScope(await guild.members.fetch({user:actorId,force:true}),"tickets.owner.manage"))) throw new Error("Permission changed.");
-      await channel.delete("Confidential ticket deleted by "+actorId);
-      await recordAction(guild.id,{actorId,action:"ticket.owner.delete",reason:"Confidential ticket channel ID: "+channelId,outcome:"succeeded"});
-      await updateJson("ticket-archives",emptyArchives,records=>{delete records[channelId];}).catch(()=>undefined);
-      return;
-    }
+    stage = "checking bot permissions";
     const bot = await guild.members.fetchMe();
-    if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks,PermissionFlagsBits.ManageChannels,PermissionFlagsBits.ManageRoles])) throw new Error("Keystone lacks required ticket permissions.");
+    if ((action === "close" || !saved) && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks,PermissionFlagsBits.ManageChannels,PermissionFlagsBits.ManageRoles])) throw new Error("Keystone lacks required ticket permissions.");
     if (!saved) {
+      stage = "freezing ticket participants";
       // Freeze the ticket before archiving. Never send private content to a staff log.
       for (const overwrite of channel.permissionOverwrites.cache.values()) {
         if ([bot.id,guild.ownerId,guild.id].includes(overwrite.id)) continue;
         await channel.permissionOverwrites.edit(overwrite.id,{SendMessages:false,AddReactions:false,CreatePublicThreads:false,CreatePrivateThreads:false,SendMessagesInThreads:false},{type:overwrite.type});
       }
+      stage = "generating private transcript";
       const body = await transcript(channel);
+      stage = "sending transcript to server owner (check whether owner DMs are available)";
       const message = await (await guild.fetchOwner()).send({content:"Confidential ticket #"+number+" transcript.",files:[new AttachmentBuilder(Buffer.from(body||"No transcript content.","utf8"),{name:"ticket-"+number+".txt"})]});
-      await updateJson("ticket-archives",emptyArchives,records=>{records[channelId]={messageId:message.id,destinationId:message.channelId,privateTicket:true,archivedAt:Date.now()};});
+      stage = "saving private archive receipt";
+      const receipt = {messageId:message.id,destinationId:message.channelId,privateTicket:true,archivedAt:Date.now()};
+      await updateJson("ticket-archives",emptyArchives,records=>{records[channelId]=receipt;});
+      saved = receipt;
     }
+    stage = "rechecking ticket and authorization";
+    await channel.fetch(true);
+    if (!isOwnerOnly(channel) || ticketOwnerId(channel)!==ownerId || Number(ticketNumber(channel))!==number) throw new Error("Ticket metadata changed.");
     const freshActor = await guild.members.fetch({user:actorId,force:true});
     if (!(await memberHasScope(freshActor,"tickets.owner.manage")) && !(allowCreator && actorId===ownerId)) throw new Error("Permission changed.");
+    if (action === "delete") {
+      if (!isClosed(channel) || !saved?.privateTicket) throw new Error("Closed ticket and verified private receipt required.");
+      stage = "deleting archived ticket";
+      await channel.delete("Confidential ticket deleted by "+actorId);
+      deleted = true;
+      await recordAction(guild.id,{actorId,action:"ticket.owner.delete",reason:"Confidential ticket channel ID: "+channelId,outcome:"succeeded"}).catch(()=>console.warn("[tickets] deletion audit completion failed",channelId));
+      await updateJson("ticket-archives",emptyArchives,records=>{delete records[channelId];}).catch(()=>undefined);
+      return;
+    }
+    stage = "publishing closed ticket controls";
     await channel.setTopic(buildTopic(ownerId,number,true,true)+" transcript:archived");
     await channel.setName(("closed-"+channel.name.replace(/^(ticket|closed)-/,"")).slice(0,100)).catch(()=>undefined);
     const recent = await channel.messages.fetch({limit:100});
@@ -397,7 +413,8 @@ export async function manageOwnerOnlyTicket(guild: Guild, channelId: string, act
     if (authorized && auditStarted) await recordAction(guild.id,{actorId,action:"ticket.owner."+action,reason:"Confidential ticket channel ID: "+channelId+" | Operation did not complete",outcome:"failed"}).catch(()=>undefined);
     // Do not expose Discord API errors or ticket contents to delegates.
     console.warn("[tickets] private management failed",action,channelId,error instanceof Error?error.name:"error");
-    throw new Error("Owner Only ticket operation could not be completed. Check authorization, ticket status, archive delivery and bot permissions.");
+    if (deleted) return;
+    throw new Error("Confidential ticket operation stopped while "+stage+". Ticket was not deleted. "+(stage.startsWith("sending transcript")?"The server owner must be able to receive Keystone DMs.":"Check ticket status and bot permissions, then retry."));
   } finally { ticketLocks.delete(channelId); }
 }
 
@@ -606,7 +623,7 @@ export function registerTicketInteractions(client: Client): void {
       if (privateTicket) {
         await interaction.editReply({content:"Closing confidential ticket…",components:[]});
         try { await manageOwnerOnlyTicket(interaction.guild,channel.id,interaction.user.id,"close",true); await interaction.editReply("Ticket closed. Transcript archived to server owner."); }
-        catch { await interaction.editReply("Closure could not be completed. Ticket was not deleted; contact the server owner.").catch(()=>undefined); }
+        catch (error) { await interaction.editReply(error instanceof Error ? error.message : "Closure failed. Ticket was not deleted.").catch(()=>undefined); }
         return;
       }
       ticketLocks.add(channel.id);
@@ -680,7 +697,7 @@ export function registerTicketInteractions(client: Client): void {
       if (privateTicket) {
         await interaction.reply({content:"Deleting confidential ticket…",ephemeral:true});
         try { await manageOwnerOnlyTicket(interaction.guild,channel.id,interaction.user.id,"delete"); await interaction.editReply("Ticket deleted.").catch(()=>undefined); }
-        catch { await interaction.editReply("Deletion could not be completed. A verified private archive is required.").catch(()=>undefined); }
+        catch (error) { await interaction.editReply(error instanceof Error ? error.message : "Deletion failed. Ticket was not deleted.").catch(()=>undefined); }
         return;
       }
       if (!await hasTicketArchive(channel)) {
