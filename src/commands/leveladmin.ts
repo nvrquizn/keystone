@@ -1,4 +1,4 @@
-import { EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
+import { EmbedBuilder, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { requireStaff } from "../lib/permissions.js";
 import { sendLog } from "../lib/logging.js";
@@ -46,7 +46,7 @@ function levelBase(name: string, description: string) {
   return new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o => o.setName("user").setDescription("Member").setRequired(true))
     .addIntegerOption(o => o.setName("amount").setDescription("Number of levels").setRequired(true).setMinValue(1).setMaxValue(1000));
 }
@@ -55,7 +55,7 @@ function xpBase(name: string, description: string) {
   return new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .setDefaultMemberPermissions(null)
     .addUserOption(o => o.setName("user").setDescription("Member").setRequired(true))
     .addIntegerOption(o => o.setName("amount").setDescription("XP amount").setRequired(true).setMinValue(1).setMaxValue(10000000));
 }
