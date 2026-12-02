@@ -1,3 +1,4 @@
+import { requireStaff, requireOwner } from "../lib/permissions.js";
 import { ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 
@@ -21,17 +22,10 @@ export const forumGuardCommand: BotCommand = {
     .addSubcommand(sub => sub.setName("testlogs").setDescription("Send a test message to the configured staff forum log channel.")),
   async execute(interaction) {
     if (!interaction.inCachedGuild()) return;
-    const staffRole = interaction.guild.roles.cache.find(role => role.name.toLowerCase() === "staff");
-    const authorized = Boolean(
-      interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
-      interaction.memberPermissions?.has(PermissionFlagsBits.ModerateMembers) ||
-      (staffRole && interaction.member.roles.cache.has(staffRole.id))
-    );
-    if (!authorized) {
-      await interaction.reply({ content: "Staff access required.", flags: MessageFlags.Ephemeral });
-      return;
-    }
     const sub = interaction.options.getSubcommand();
+    if (sub === "enable" || sub === "disable") {
+      if (!(await requireOwner(interaction))) return;
+    } else if (!(await requireStaff(interaction))) return;
     if (sub === "enable") {
       const forum = interaction.options.getChannel("forum", true);
       const logs = interaction.options.getChannel("logs", true);
