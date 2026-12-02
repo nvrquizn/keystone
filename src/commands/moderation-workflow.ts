@@ -8,7 +8,7 @@ const choices = [
   {name:"All moderation",value:"moderation.all"}, {name:"Audit reader",value:"audit.read"},
   {name:"Event host",value:"events.host"}, {name:"Event manager",value:"events.manage"},
   {name:"Staff availability",value:"availability.self"},
-  {name:"Ticket access",value:"tickets.access"}, {name:"Ticket management",value:"tickets.manage"}, {name:"Ticket participants",value:"tickets.members"}, {name:"Ticket deletion",value:"tickets.delete"}, {name:"Ticket configuration",value:"tickets.configure"}, {name:"Owner-only ticket management",value:"tickets.owner.manage"},
+  {name:"Ticket access",value:"tickets.access"}, {name:"Ticket management",value:"tickets.manage"}, {name:"Ticket participants",value:"tickets.members"}, {name:"Ticket deletion",value:"tickets.delete"}, {name:"Ticket configuration",value:"tickets.configure"}, {name:"Owner-only ticket management",value:"tickets.owner.manage"}, {name:"Owner-only ticket management (Discord administrators)",value:"tickets.owner.admin-manage"},
   {name:"Appeal reviewer",value:"appeals.review"}, {name:"Appeal resolver",value:"appeals.resolve"}, {name:"Appeal manager",value:"appeals.manage"},
 ];
 const quiet = {ephemeral:true, allowedMentions:{parse:[] as never[]}};
@@ -50,12 +50,13 @@ export const permissionsCommand:BotCommand={
       const role=i.options.getRole("role",true);
       if(sub==="add"){
         const scope=i.options.getString("scope",true) as Scope;
+        if(scope==="tickets.owner.admin-manage"&&i.user.id!==guild.ownerId){const actor=await guild.members.fetch({user:i.user.id,force:true});if(!actor.permissions.has(P.Administrator)||!actor.roles.cache.has(role.id)){await i.reply({...quiet,content:"Choose an existing role you hold. This scope only works while the delegate retains native Administrator permission."});return;}}
         if(scope==="tickets.owner.manage"&&i.user.id!==guild.ownerId){await i.reply({...quiet,content:"Only the server owner may grant owner-only ticket management."});return;}
         if(!choices.some(c=>c.value===scope)||policy.warningRoleId===role.id||!(await roleIsSafe(guild,role))){await i.reply({...quiet,content:"This role is not safe to whitelist; remove it from public/automatic role systems first."});return;}
         await changePolicy(guild.id,p=>{p.configured=true;p.roles[role.id]=[...new Set([...(p.roles[role.id]??[]),scope])];});
       }else await changePolicy(guild.id,p=>{p.configured=true;delete p.roles[role.id];});
     }
-    await recordAction(guild.id,{actorId:i.user.id,action:"permissions."+sub,reason:sub==="reset"?"Reset":i.options.getRole("role",true).id,outcome:"succeeded"});
+    await recordAction(guild.id,{actorId:i.user.id,action:"permissions."+sub,reason:sub==="reset"?"Reset":i.options.getRole("role",true).id+(sub==="add"?" | Scope: "+i.options.getString("scope",true):""),outcome:"succeeded"});
     await i.reply({...quiet,content:"Permission configuration updated. Discord command visibility is controlled separately in Server Settings → Integrations."});
   }
 };
