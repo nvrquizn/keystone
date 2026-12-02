@@ -8,6 +8,7 @@ const choices = [
   {name:"All moderation",value:"moderation.all"}, {name:"Audit reader",value:"audit.read"},
   {name:"Event host",value:"events.host"}, {name:"Event manager",value:"events.manage"},
   {name:"Staff availability",value:"availability.self"},
+  {name:"Ticket access",value:"tickets.access"}, {name:"Ticket management",value:"tickets.manage"}, {name:"Ticket participants",value:"tickets.members"}, {name:"Ticket deletion",value:"tickets.delete"}, {name:"Ticket configuration",value:"tickets.configure"},
   {name:"Appeal reviewer",value:"appeals.review"}, {name:"Appeal resolver",value:"appeals.resolve"}, {name:"Appeal manager",value:"appeals.manage"},
 ];
 const quiet = {ephemeral:true, allowedMentions:{parse:[] as never[]}};

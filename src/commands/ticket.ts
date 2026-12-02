@@ -1,15 +1,15 @@
-import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
+import { ChannelType, EmbedBuilder, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { requireStaff } from "../lib/permissions.js";
+import { hasScope } from "../lib/permissions.js";
 import { ticketPanelComponents } from "../features/tickets.js";
 
 export const ticketCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("ticket").setDescription("Ticket system tools.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+    .setDefaultMemberPermissions(null)
     .addSubcommand(s => s.setName("panel").setDescription("Send the ticket panel")
       .addChannelOption(o => o.setName("channel").setDescription("Channel for the panel").addChannelTypes(ChannelType.GuildText).setRequired(true))),
   async execute(interaction) {
-    if (!(await requireStaff(interaction))) return;
+    if (!(await hasScope(interaction, "tickets.configure"))) return void await interaction.reply({content:"Ticket configuration permission required.",ephemeral:true});
     const selectedChannel = interaction.options.getChannel("channel", true);
     const channel = await interaction.guild?.channels.fetch(selectedChannel.id);
     if (!channel || channel.type !== ChannelType.GuildText || !channel.isSendable()) {

@@ -15,6 +15,8 @@ import {
 } from "discord.js";
 import { getGuildSettings, updateGuildSettings } from "../storage/settings.js";
 import { sendLog } from "../lib/logging.js";
+import { getPolicy, memberHasScope } from "../lib/permissions.js";
+import { readJson, updateJson } from "../storage/json-store.js";
 
 export const TICKET_OPEN_ID = "feral:ticket:open";
 export const TICKET_CATEGORY_ID = "feral:ticket:category";
@@ -23,7 +25,22 @@ export const TICKET_OWNER_ONLY_ID = "feral:ticket:owner-only";
 export const TICKET_DELETE_ID = "feral:ticket:delete";
 const CONFIRM_PREFIX = "feral:ticket:confirm:";
 const CANCEL_PREFIX = "feral:ticket:cancel:";
-const ticketLocks = new Set<string>();
+export const ticketLocks = new Set<string>();
+const creationLocks = new Set<string>();
+type ArchiveRecord = { messageId: string; destinationId: string; privateTicket: boolean; archivedAt: number };
+type ArchiveRecords = Record<string, ArchiveRecord>;
+const emptyArchives: ArchiveRecords = {};
+export async function hasTicketArchive(channel: TextChannel): Promise<boolean> {
+  return channel.topic?.includes("transcript:archived") === true || Boolean((await readJson("ticket-archives", emptyArchives))[channel.id]);
+}
+export async function ticketRoleIds(guild: Guild, settings: Awaited<ReturnType<typeof getGuildSettings>>): Promise<string[]> {
+  const policy = await getPolicy(guild.id);
+  const scoped = Object.entries(policy.roles).filter(([, scopes]) => scopes.some(s => s === "moderation.all" || (s.startsWith("tickets.") && s !== "tickets.configure"))).map(([id]) => id);
+  return [...new Set([...settings.tickets.staffRoleIds, ...scoped])].filter(id => id !== guild.id && guild.roles.cache.has(id));
+}
+export async function ticketAuthorized(member: GuildMember, settings: Awaited<ReturnType<typeof getGuildSettings>>, scope: "tickets.manage" | "tickets.members" | "tickets.delete"): Promise<boolean> {
+  return settings.tickets.staffRoleIds.some(id => id !== member.guild.id && member.roles.cache.has(id)) || await memberHasScope(member, scope);
+}
 const pendingClose = new Map<string, { channelId: string; userId: string; expires: number }>();
 
 type TicketKind = "game" | "server" | "creator" | "other";
@@ -208,7 +225,7 @@ async function createTicket(
 
   if (existing) return existing;
 
-  const categoryId = findCategoryForKind(guild, kind);
+  const categoryId = findCategoryForKind(guild, kind) ?? settings.tickets.categoryId;
 
   if (!categoryId) {
     throw new Error(
@@ -236,7 +253,7 @@ async function createTicket(
     },
   ];
 
-  for (const roleId of settings.tickets.staffRoleIds) {
+  for (const roleId of await ticketRoleIds(guild, settings)) {
     overwrites.push({
       id: roleId,
       allow: [
@@ -248,6 +265,8 @@ async function createTicket(
     });
   }
 
+  // Explicit bot access is necessary when @everyone is denied ViewChannel.
+  overwrites.push({ id: guild.client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageMessages] });
   // The guild owner always retains access, including Owner Only tickets.
   overwrites.push({
     id: guild.ownerId,
@@ -318,22 +337,7 @@ async function transcript(channel: TextChannel): Promise<string> {
       return attachments ? `${line} ${attachments}` : line;
     })
     .join("\n")
-    .slice(0, 900_000);
-}
-
-async function isTicketStaff(
-  interaction: ButtonInteraction<"cached">,
-  settings: Awaited<ReturnType<typeof getGuildSettings>>,
-): Promise<boolean> {
-  const member = interaction.member as GuildMember;
-
-  return (
-    interaction.user.id === interaction.guild.ownerId ||
-    settings.tickets.staffRoleIds.some(id =>
-      member.roles.cache.has(id),
-    ) ||
-    member.permissions.has(PermissionFlagsBits.ManageChannels)
-  );
+    .slice(0, 900_000) + (all.length >= 1000 ? "\n[Transcript limited to the most recent 1,000 messages; content may also be truncated.]" : "\n[Transcript text capped at 900,000 characters.]");
 }
 
 export function registerTicketInteractions(client: Client): void {
@@ -382,9 +386,11 @@ export function registerTicketInteractions(client: Client): void {
 
       const member = interaction.member as GuildMember;
 
-      await interaction.deferReply({ ephemeral: true });
-
+      const creationKey = `${interaction.guild.id}:${member.id}`;
+      if (creationLocks.has(creationKey)) return void await interaction.reply({content:"Your ticket is already being created.",ephemeral:true});
+      creationLocks.add(creationKey);
       try {
+        await interaction.deferReply({ ephemeral: true });
         const channel = await createTicket(
           interaction.guild,
           member,
@@ -402,8 +408,8 @@ export function registerTicketInteractions(client: Client): void {
               ? error.message
               : "Could not create the ticket.",
           components: [],
-        });
-      }
+        }).catch(() => undefined);
+      } finally { creationLocks.delete(creationKey); }
 
       return;
     }
@@ -427,7 +433,9 @@ export function registerTicketInteractions(client: Client): void {
     const ownerId = ticketOwnerId(channel);
     const number = Number(ticketNumber(channel) ?? "0");
     const settings = await getGuildSettings(interaction.guild.id);
-    const staff = await isTicketStaff(interaction, settings);
+    if (![TICKET_CLOSE_ID, TICKET_OWNER_ONLY_ID, TICKET_DELETE_ID].includes(interaction.customId) && !interaction.customId.startsWith(CONFIRM_PREFIX) && !interaction.customId.startsWith(CANCEL_PREFIX)) return;
+    const actor = await interaction.guild.members.fetch({user: interaction.user.id, force: true});
+    const staff = await ticketAuthorized(actor, settings, "tickets.manage");
 
     if (interaction.customId === TICKET_OWNER_ONLY_ID) {
       if (isClosed(channel) || ticketLocks.has(channel.id) || interaction.user.id !== ownerId) {
@@ -437,13 +445,15 @@ export function registerTicketInteractions(client: Client): void {
         });
       }
 
-      if (isOwnerOnly(channel)) {
-        return void await interaction.reply({
-          content: "This ticket is already Owner Only.",
-          ephemeral: true,
-        });
-      }
-
+      if (await hasTicketArchive(channel)) return void await interaction.reply({content:"This ticket has an archived closure in progress. Finish closing it before changing privacy.",ephemeral:true});
+      if (ticketLocks.has(channel.id)) return void await interaction.reply({content:"Another ticket operation is in progress.",ephemeral:true});
+      ticketLocks.add(channel.id);
+      try {
+      await interaction.deferUpdate();
+      await channel.fetch(true);
+      if (isClosed(channel) || await hasTicketArchive(channel)) throw new Error("Ticket closure already started.");
+      // Mark private first so a partial permission failure cannot route a transcript to the regular archive.
+      await channel.setTopic(buildTopic(ownerId!, number, false, true));
       // Remove all extra access grants, including individually added members.
       for (const overwrite of channel.permissionOverwrites.cache.values()) {
         if ([ownerId, interaction.guild.ownerId, interaction.guild.members.me?.id, interaction.guild.roles.everyone.id].includes(overwrite.id)) continue;
@@ -465,9 +475,7 @@ export function registerTicketInteractions(client: Client): void {
         buildTopic(ownerId!, number, false, true),
       );
 
-      await interaction.update({
-        components: openControls(true),
-      });
+      await interaction.editReply({ components: openControls(true) });
 
       await channel.send({
         embeds: [
@@ -479,16 +487,20 @@ export function registerTicketInteractions(client: Client): void {
         ],
       });
 
+      } catch (error) {
+        console.error("[tickets] privacy change failed", error);
+        await interaction.followUp({content:"Privacy change failed or is incomplete. Contact the server owner.",ephemeral:true}).catch(() => undefined);
+      } finally { ticketLocks.delete(channel.id); }
       return;
     }
 
-    const privateTicket = isOwnerOnly(channel);
+    let privateTicket = isOwnerOnly(channel);
     const serverOwner = interaction.user.id === interaction.guild.ownerId;
     const canClose = interaction.user.id === ownerId || (privateTicket ? serverOwner : staff);
-    const canDelete = privateTicket ? serverOwner : staff;
+    const canDelete = privateTicket ? serverOwner : await ticketAuthorized(actor, settings, "tickets.delete");
     const deny = (content: string) => interaction.reply({ content, ephemeral: true });
     if (interaction.customId === TICKET_CLOSE_ID) {
-      if (!canClose || isClosed(channel)) {
+      if (!canClose || (isClosed(channel) && !await hasTicketArchive(channel))) {
         await deny("You cannot close this ticket, or it is already closed.");
         return;
       }
@@ -518,38 +530,65 @@ export function registerTicketInteractions(client: Client): void {
         await interaction.update({ content: "Closure cancelled.", components: [] });
         return;
       }
-      if (isClosed(channel) || ticketLocks.has(channel.id) || !ownerId) {
+      if (!ownerId || (isClosed(channel) && !await hasTicketArchive(channel)) || ticketLocks.has(channel.id)) {
         await deny("This ticket is already closed or being processed.");
         return;
       }
       ticketLocks.add(channel.id);
+      let stage = "acknowledging confirmation";
       try {
-        await interaction.update({ content: "Archiving transcript…", components: [] });
-        const text = await transcript(channel);
-        const file = new AttachmentBuilder(Buffer.from(text || "No transcript content.", "utf8"), { name: `ticket-${number}.txt` });
-        // Owner Only transcripts must never be sent to the public staff archive.
-        if (privateTicket) {
-          const owner = await interaction.guild.fetchOwner();
-          await owner.send({ content: `Confidential ticket #${number} transcript.`, files: [file] });
-        } else {
-          const logId = settings.logs.tickets;
-          const archive = logId ? await interaction.guild.channels.fetch(logId) : null;
-          if (!archive?.isSendable() || archive.id === channel.id) throw new Error("Ticket archive is unavailable.");
-          await archive.send({ content: `Ticket #${number} transcript. Closed by ${interaction.user.id}.`, files: [file], allowedMentions: { parse: [] } });
+        await interaction.update({ content: "Closing ticket…", components: [] });
+        stage = "refreshing ticket authorization";
+        await channel.fetch(true);
+        privateTicket = isOwnerOnly(channel);
+        if (privateTicket && interaction.user.id !== ownerId && !serverOwner) throw new Error("Ticket is now Owner Only.");
+        stage = "checking archive state";
+        const saved = (await readJson("ticket-archives", emptyArchives))[channel.id];
+        if (saved && saved.privateTicket !== privateTicket) throw new Error("Archive privacy mismatch.");
+        stage = "checking bot permissions";
+        const bot = await interaction.guild.members.fetchMe();
+        const perms = channel.permissionsFor(bot);
+        if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles])) throw new Error("Bot lacks required channel permissions.");
+        if (!saved && !channel.topic?.includes("transcript:archived")) {
+          stage = "checking transcript destination";
+          const archive = privateTicket ? null : settings.logs.tickets ? await interaction.guild.channels.fetch(settings.logs.tickets) : null;
+          if (!privateTicket && (!archive?.isSendable() || archive.id === channel.id)) throw new Error("Ticket archive is unavailable.");
+          stage = "freezing ticket participants";
+          for (const overwrite of channel.permissionOverwrites.cache.values()) {
+            if ([bot.id, interaction.guild.ownerId, interaction.guild.id].includes(overwrite.id)) continue;
+            await channel.permissionOverwrites.edit(overwrite.id, { SendMessages: false, AddReactions: false, CreatePublicThreads: false, CreatePrivateThreads: false, SendMessagesInThreads: false }, {type: overwrite.type});
+          }
+          stage = "generating transcript";
+          const body = await transcript(channel);
+          const file = new AttachmentBuilder(Buffer.from(body || "No transcript content.", "utf8"), { name: `ticket-${number}.txt` });
+          stage = "delivering transcript";
+          const message = privateTicket
+            ? await (await interaction.guild.fetchOwner()).send({ content: `Confidential ticket #${number} transcript.`, files: [file] })
+            : await (archive as TextChannel).send({ content: `Ticket #${number} transcript. Closed by ${interaction.user.id}.`, files: [file], allowedMentions: { parse: [] } });
+          stage = "persisting archive receipt";
+          await updateJson("ticket-archives", emptyArchives, records => {
+            records[channel.id] = { messageId: message.id, destinationId: message.channelId, privateTicket, archivedAt: Date.now() };
+          });
         }
-        // Mark the archive before exposing deletion controls.
-        await channel.permissionOverwrites.edit(ownerId, { SendMessages: false, AddReactions: false });
+        stage = "updating ticket status";
         await channel.setTopic(buildTopic(ownerId, number, true, privateTicket) + " transcript:archived");
-        await channel.setName(`closed-${channel.name.replace(/^(ticket|closed)-/, "")}`.slice(0, 100)).catch(() => undefined);
-        await channel.send({
+        stage = "renaming ticket";
+        await channel.setName(`closed-${channel.name.replace(/^(ticket|closed)-/, "")}`.slice(0, 100)).catch(error => console.warn("[tickets] rename failed", error));
+        stage = "publishing deletion controls";
+        const recent = await channel.messages.fetch({limit: 100});
+        const existing = recent.find(m => m.author.id === bot.id && m.components.some(row => "components" in row && row.components.some(component => "customId" in component && component.customId === TICKET_DELETE_ID)));
+        if (!existing) await channel.send({
           embeds: [new EmbedBuilder().setColor(0x8297ab).setTitle(`Ticket #${String(number).padStart(4,"0")} closed`).setDescription(`Closed by ${interaction.user}. Transcript archived.`).setTimestamp()],
-          components: closedControls(),
-          allowedMentions: { parse: [] },
+          components: closedControls(), allowedMentions: { parse: [] },
         });
-        await interaction.editReply("Ticket closed. Transcript archived.");
+        for (const message of recent.values()) {
+          if (message.author.id === bot.id && message.components.some(row => "components" in row && row.components.some(component => "customId" in component && [TICKET_CLOSE_ID,TICKET_OWNER_ONLY_ID].includes(component.customId ?? "")))) await message.edit({components: []}).catch(error => console.warn("[tickets] old controls cleanup failed", error));
+        }
+        await interaction.editReply("Ticket closed. Transcript archived.").catch(() => undefined);
+        console.info("[tickets] closed", channel.id, interaction.user.id);
       } catch (error) {
-        console.error("[tickets] closure failed", error);
-        await interaction.editReply("Closure could not be completed. Check the transcript destination and permissions. The ticket will not be deleted.").catch(() => undefined);
+        console.error("[tickets] closure failed at " + stage, error);
+        await interaction.editReply("Closure stopped at: " + stage + ". Ticket was not deleted. Press Close again to retry; contact the server owner if it persists.").catch(() => undefined);
       } finally {
         ticketLocks.delete(channel.id);
       }
@@ -560,15 +599,19 @@ export function registerTicketInteractions(client: Client): void {
         await deny("Only authorized staff may delete a closed ticket (server owner only for Owner Only tickets).");
         return;
       }
-      if (!channel.topic?.includes("transcript:archived")) {
+      if (!await hasTicketArchive(channel)) {
         await deny("This legacy ticket has no verified transcript marker. Export its transcript and ask the server owner to review it before manual deletion.");
         return;
       }
+      if (ticketLocks.has(channel.id)) return void await deny("Another ticket operation is in progress.");
       ticketLocks.add(channel.id);
       try {
         await interaction.reply({ content: "Deleting ticket…", ephemeral: true });
+        await channel.fetch(true);
+        if (!isClosed(channel) || (isOwnerOnly(channel) && !serverOwner)) throw new Error("Ticket deletion is no longer authorized.");
         if (!privateTicket) await sendLog(interaction.guild, "tickets", new EmbedBuilder().setColor(0xc45c5c).setTitle("Ticket deleted").setDescription(`${interaction.user} deleted ${channel.name}.`).setTimestamp());
         await channel.delete(`Ticket deleted by ${interaction.user.tag}`);
+        await updateJson("ticket-archives", emptyArchives, records => { delete records[channel.id]; }).catch(error => console.warn("[tickets] receipt cleanup failed", error));
       } catch (error) {
         console.error("[tickets] deletion failed", error);
         await interaction.editReply("Could not delete the ticket. Check my permissions.").catch(() => undefined);

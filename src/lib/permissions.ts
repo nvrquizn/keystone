@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 
-export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self" | "appeals.review" | "appeals.resolve" | "appeals.manage";
+export type Scope = "moderation.all" | "audit.read" | "events.host" | "events.manage" | "availability.self" | "appeals.review" | "appeals.resolve" | "appeals.manage" | "tickets.access" | "tickets.manage" | "tickets.members" | "tickets.delete" | "tickets.configure";
 export interface Policy { roles: Record<string, Scope[]>; configured?: boolean; warningRoleId?: string; }
 type Policies = { guilds: Record<string, Policy> };
 const empty: Policies = { guilds: {} };
@@ -26,7 +26,7 @@ export async function memberHasScope(member: GuildMember, scope: Scope): Promise
   const policy = await getPolicy(member.guild.id);
   if ((scope === "moderation.all" || scope === "availability.self") && !policy.configured && member.permissions.has(PermissionFlagsBits.ModerateMembers)) return true;
   return member.roles.cache.some(role => policy.roles[role.id]?.includes(scope) ||
-    (scope === "availability.self" && policy.roles[role.id]?.includes("moderation.all")));
+    ((scope === "availability.self" || (scope.startsWith("tickets.") && scope !== "tickets.configure")) && policy.roles[role.id]?.includes("moderation.all")));
 }
 export async function requireStaff(interaction: ChatInputCommandInteraction): Promise<boolean> {
   const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict","ticketadd","sticky","embed","add-level","remove-level","add-xp","remove-xp","forumguard"]);

@@ -12,9 +12,9 @@ import type {
   BotCommand,
 } from "../lib/command.js";
 
-import {
-  requireStaff,
-} from "../lib/permissions.js";
+
+import { ticketLocks, ticketAuthorized, hasTicketArchive } from "../features/tickets.js";
+import { getGuildSettings } from "../storage/settings.js";
 
 function looksLikeTicket(channel: TextChannel): boolean {
   return /^FERAL ticket owner:\d+/.test(channel.topic ?? "");
@@ -41,7 +41,6 @@ export const ticketAddCommand:
 
   async execute(interaction) {
     if (
-      !(await requireStaff(interaction)) ||
       !interaction.inCachedGuild()
     ) {
       return;
@@ -76,8 +75,15 @@ export const ticketAddCommand:
       return;
     }
 
-    if (channel.topic?.includes("privacy:owner-only") || channel.topic?.includes("status:closed")) {
-      await interaction.reply({content:"Members cannot be added to Owner Only or closed tickets.",ephemeral:true});return;
+    const actor = await interaction.guild.members.fetch({user: interaction.user.id, force: true});
+    if (!(await ticketAuthorized(actor, await getGuildSettings(interaction.guild.id), "tickets.members"))) return void await interaction.reply({content:"Ticket management permission required.",ephemeral:true});
+    if (ticketLocks.has(channel.id)) return void await interaction.reply({content:"Another ticket operation is in progress.",ephemeral:true});
+    ticketLocks.add(channel.id);
+    try {
+    await interaction.deferReply({ephemeral:true});
+    await channel.fetch(true);
+    if (await hasTicketArchive(channel) || channel.topic?.includes("privacy:owner-only") || channel.topic?.includes("status:closed")) {
+      await interaction.editReply({content:"Members cannot be added to Owner Only or closed tickets.",});return;
     }
     const user =
       interaction.options.getUser(
@@ -86,10 +92,9 @@ export const ticketAddCommand:
       );
 
     if (user.bot) {
-      await interaction.reply({
+      await interaction.editReply({
         content:
           "Bots cannot be pulled into tickets with this command.",
-        ephemeral: true,
       });
 
       return;
@@ -101,10 +106,9 @@ export const ticketAddCommand:
         .catch(() => null);
 
     if (!member) {
-      await interaction.reply({
+      await interaction.editReply({
         content:
           "That user is not currently in the server.",
-        ephemeral: true,
       });
 
       return;
@@ -120,10 +124,9 @@ export const ticketAddCommand:
         PermissionFlagsBits.ViewChannel,
       )
     ) {
-      await interaction.reply({
+      await interaction.editReply({
         content:
           `${user.tag} already has access to this ticket.`,
-        ephemeral: true,
       });
 
       return;
@@ -158,10 +161,10 @@ export const ticketAddCommand:
       },
     });
 
-    await interaction.reply({
+    await interaction.editReply({
       content:
         `Added ${user.tag} to ${channel}.`,
-      ephemeral: true,
     });
+    } catch(error) { console.error("[tickets] participant addition failed",error); await interaction.editReply("Could not add member. Check bot permissions.").catch(() => undefined); } finally { ticketLocks.delete(channel.id); }
   },
 };

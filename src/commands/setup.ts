@@ -1,6 +1,6 @@
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { requireStaff } from "../lib/permissions.js";
+import { requireOwner } from "../lib/permissions.js";
 import { updateGuildSettings } from "../storage/settings.js";
 import type { LogKind } from "../storage/schema.js";
 import { syncRoleMappingsForMember } from "../features/role-mapping.js";
@@ -28,6 +28,7 @@ export const setupCommand: BotCommand = {
     .addSubcommand(s => s.setName("tickets").setDescription("Configure ticket category/staff access")
       .addChannelOption(o => o.setName("category").setDescription("Ticket category").addChannelTypes(ChannelType.GuildCategory).setRequired(true))
       .addRoleOption(o => o.setName("staff-role").setDescription("Staff role that can access tickets").setRequired(true)))
+    .addSubcommand(s => s.setName("tickets-remove-role").setDescription("Remove a configured ticket staff role for new tickets").addRoleOption(o => o.setName("role").setDescription("Staff role").setRequired(true)))
     .addSubcommand(s => s.setName("selfrole-add").setDescription("Allow members to assign themselves a role")
       .addRoleOption(o => o.setName("role").setDescription("Self-assignable role").setRequired(true)))
     .addSubcommand(s => s.setName("selfrole-remove").setDescription("Remove a role from the self-role panel")
@@ -40,7 +41,7 @@ export const setupCommand: BotCommand = {
       .addRoleOption(o => o.setName("trigger").setDescription("Trigger role").setRequired(true))
       .addRoleOption(o => o.setName("target").setDescription("Target role").setRequired(true))),
   async execute(interaction) {
-    if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
+    if (!(await requireOwner(interaction)) || !interaction.inCachedGuild()) return;
     const sub = interaction.options.getSubcommand();
 
     if (sub === "log") {
@@ -117,9 +118,15 @@ export const setupCommand: BotCommand = {
       await interaction.reply({ content: `Media in ${channel} now unlocks at level ${unlockLevel}.`, ephemeral: true });
       return;
     }
+    if (sub === "tickets-remove-role") {
+      const role = interaction.options.getRole("role", true);
+      await updateGuildSettings(interaction.guild.id, s => { s.tickets.staffRoleIds = s.tickets.staffRoleIds.filter(id => id !== role.id); });
+      await interaction.reply({content:"Ticket staff role removed for new tickets. Existing channel overwrites must be reviewed separately.",ephemeral:true}); return;
+    }
     if (sub === "tickets") {
       const category = interaction.options.getChannel("category", true);
       const role = interaction.options.getRole("staff-role", true);
+      if (role.id === interaction.guild.id || role.managed) return void await interaction.reply({content:"Choose a dedicated staff role.",ephemeral:true});
       await updateGuildSettings(interaction.guild.id, s => {
         s.tickets.categoryId = category.id;
         if (!s.tickets.staffRoleIds.includes(role.id)) s.tickets.staffRoleIds.push(role.id);
