@@ -22,7 +22,7 @@ export const ticketCommand: BotCommand = {
       try {
         await manageOwnerOnlyTicket(interaction.guild,id,interaction.user.id,sub==="owner-close"?"close":"delete");
         await interaction.editReply(sub==="owner-close"?"Confidential ticket closed; transcript archived to server owner.":"Confidential ticket deleted.");
-      } catch { await interaction.editReply("Operation could not be completed. Verify the ticket ID, authorization, bot permissions and owner archive delivery."); }
+      } catch (error) { await interaction.editReply(error instanceof Error ? error.message : "Operation failed. Ticket was not deleted."); }
       return;
     }
     if (!(await hasScope(interaction, "tickets.configure"))) return void await interaction.reply({content:"Ticket configuration permission required.",ephemeral:true});
