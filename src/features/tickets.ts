@@ -39,7 +39,7 @@ export async function hasTicketArchive(channel: TextChannel): Promise<boolean> {
 }
 export async function ticketRoleIds(guild: Guild, settings: Awaited<ReturnType<typeof getGuildSettings>>): Promise<string[]> {
   const policy = await getPolicy(guild.id);
-  const scoped = Object.entries(policy.roles).filter(([, scopes]) => scopes.some(s => s === "moderation.all" || (s.startsWith("tickets.") && s !== "tickets.configure" && s !== "tickets.owner.manage"))).map(([id]) => id);
+  const scoped = Object.entries(policy.roles).filter(([, scopes]) => scopes.some(s => s === "moderation.all" || (s.startsWith("tickets.") && s !== "tickets.configure" && s !== "tickets.owner.manage" && s !== "tickets.owner.admin-manage"))).map(([id]) => id);
   return [...new Set([...settings.tickets.staffRoleIds, ...scoped])].filter(id => id !== guild.id && guild.roles.cache.has(id));
 }
 export async function ticketAuthorized(member: GuildMember, settings: Awaited<ReturnType<typeof getGuildSettings>>, scope: "tickets.manage" | "tickets.members" | "tickets.delete"): Promise<boolean> {
@@ -506,7 +506,7 @@ export function registerTicketInteractions(client: Client): void {
       pendingPrivacy.set(token,{channelId:channel.id,userId:interaction.user.id,expires:Date.now()+60_000});
       setTimeout(()=>pendingPrivacy.delete(token),60_000).unref();
       await interaction.reply({
-        embeds:[new EmbedBuilder().setColor(0x8297ab).setTitle("Enable Owner Only mode?").setDescription("This option is reserved for sensitive matters that specifically require the server owner's involvement.\n\nEnabling it restricts ordinary staff access and may significantly increase response times due to the owner's limited availability. Discord administrators retain platform-level access.\n\nFor general support, player reports, moderation inquiries and bug reports, please retain standard ticket access.\n\nAre you sure you wish to proceed?")],
+        embeds:[new EmbedBuilder().setColor(0x8297ab).setTitle("Enable Owner Only mode?").setDescription("This option is reserved for sensitive matters that specifically require the server owner's involvement.\n\nEnabling it restricts ordinary staff access and may significantly increase response times due to the owner's limited availability. Discord administrators retain platform-level access, and authorized administrators may close or delete archived tickets. Private transcripts are sent only to the server owner.\n\nFor general support, player reports, moderation inquiries and bug reports, please retain standard ticket access.\n\nAre you sure you wish to proceed?")],
         components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(PRIVACY_CONFIRM_PREFIX+token).setLabel("Enable Owner Only").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId(PRIVACY_CANCEL_PREFIX+token).setLabel("Cancel").setStyle(ButtonStyle.Secondary))],
         ephemeral:true
       });
@@ -541,7 +541,7 @@ export function registerTicketInteractions(client: Client): void {
         for(const message of recent.values()){
           if(message.author.id===bot.id&&message.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId===TICKET_OWNER_ONLY_ID)))await message.edit({components:openControls(true)}).catch(()=>undefined);
         }
-        await channel.send({embeds:[new EmbedBuilder().setColor(0x8297ab).setDescription("Owner Only mode enabled. Access is restricted to the ticket creator and server owner (Discord administrators retain platform-level access).")],allowedMentions:{parse:[]}});
+        await channel.send({embeds:[new EmbedBuilder().setColor(0x8297ab).setDescription("Owner Only mode enabled. Access is restricted to the ticket creator and server owner (Discord administrators retain platform-level access; authorized administrators can manage closure and deletion; transcripts go only to the server owner).")],allowedMentions:{parse:[]}});
         await interaction.editReply("Owner Only mode enabled.");
       } catch(error) {
         console.error("[tickets] privacy change failed",error);
