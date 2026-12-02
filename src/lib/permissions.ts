@@ -19,14 +19,17 @@ export function isStaff(interaction: ChatInputCommandInteraction): boolean {
 export async function hasScope(interaction: ChatInputCommandInteraction, scope: Scope): Promise<boolean> {
   if (!interaction.inCachedGuild()) return false;
   const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
-  if (member.id === interaction.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)) return true;
-  const policy = await getPolicy(interaction.guild.id);
+  return memberHasScope(member, scope);
+}
+export async function memberHasScope(member: GuildMember, scope: Scope): Promise<boolean> {
+  if (member.id === member.guild.ownerId || member.permissions.has(PermissionFlagsBits.Administrator)) return true;
+  const policy = await getPolicy(member.guild.id);
   if ((scope === "moderation.all" || scope === "availability.self") && !policy.configured && member.permissions.has(PermissionFlagsBits.ModerateMembers)) return true;
   return member.roles.cache.some(role => policy.roles[role.id]?.includes(scope) ||
     (scope === "availability.self" && policy.roles[role.id]?.includes("moderation.all")));
 }
 export async function requireStaff(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict"]);
+  const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict","ticketadd","sticky","embed","add-level","remove-level","add-xp","remove-xp","forumguard"]);
   if (scoped.has(interaction.commandName) ? await hasScope(interaction, "moderation.all") : isStaff(interaction)) return true;
   await interaction.reply({ content: "You do not have permission to use this command.", ephemeral: true });
   return false;
