@@ -7,7 +7,7 @@ export const stickyCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName("sticky")
     .setDescription("Manage sticky messages.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDefaultMemberPermissions(null)
     .addSubcommand(s => s.setName("set").setDescription("Create or replace a sticky message")
       .addChannelOption(o => o.setName("channel").setDescription("Channel").addChannelTypes(ChannelType.GuildText).setRequired(true))
       .addStringOption(o => o.setName("message").setDescription("Sticky text").setRequired(true).setMaxLength(4000))
@@ -23,6 +23,9 @@ export const stickyCommand: BotCommand = {
     const sub = interaction.options.getSubcommand();
     const channel = interaction.options.getChannel("channel", true);
     if (!channel.isTextBased() || channel.isDMBased()) return void await interaction.reply({ content: "Choose a server text channel.", ephemeral: true });
+    const actor = await interaction.guild.members.fetch({user:interaction.user.id,force:true});
+    const access = interaction.guild.channels.cache.get(channel.id);
+    if (!access || !("permissionsFor" in access) || !access.permissionsFor(actor)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages])) return void await interaction.reply({content:"You must be able to view and send messages in the selected channel.",ephemeral:true});
     if (sub === "set") {
       await setSticky(interaction.guild, channel, {
         content: interaction.options.getString("message", true),
