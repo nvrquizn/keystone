@@ -1,3 +1,4 @@
+import type { ContextRule, RuleMode } from "../features/prevention-core.js";
 export type LogKind = "cases" | "general" | "moderation" | "tickets" | "joinLeave" | "messages" | "members" | "channels" | "roles" | "voice" | "server" | "reactions" | "invites";
 
 export interface LevelTier {
@@ -32,6 +33,15 @@ export interface GuildSettings {
   lfg: LfgSettings;
   logs: Partial<Record<LogKind, string>>;
   caseLogEnabledAt?: number;
+  prevention: {
+    reportsChannelId?: string;
+    flagsChannelId?: string;
+    contextChannels: string[];
+    modes: Partial<Record<ContextRule | "blocked-term" | "spam", RuleMode>>;
+    adaptive: Record<string, {thresholds: number[]}>;
+    duplicateTickets: boolean;
+    consolidateLogs: boolean;
+  };
   tickets: {
     categoryId?: string;
     staffRoleIds: string[];
@@ -62,6 +72,7 @@ export interface SettingsFile {
 
 export const DEFAULT_GUILD_SETTINGS: GuildSettings = {
   logs: {},
+  prevention: { modes: {}, contextChannels: [], adaptive: {}, duplicateTickets: true, consolidateLogs: true },
   forumGuard: { enabled: false, publicDuplicateReminder: false, publicBumpReminder: true },
   lfg: { enabled: false, deleteOffTopic: false },
   tickets: { staffRoleIds: [] },

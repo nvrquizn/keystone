@@ -31,6 +31,8 @@ const PRIVACY_CANCEL_PREFIX = "feral:ticket:privacy-cancel:";
 const pendingPrivacy = new Map<string,{channelId:string;userId:string;expires:number}>();
 export const ticketLocks = new Set<string>();
 const creationLocks = new Set<string>();
+const duplicatePrefix = "feral:ticket:distinct:";
+const ticketKinds:Record<string,TicketKind>={};
 type ArchiveRecord = { messageId: string; destinationId: string; privateTicket: boolean; archivedAt: number };
 type ArchiveRecords = Record<string, ArchiveRecord>;
 const emptyArchives: ArchiveRecords = {};
@@ -253,15 +255,8 @@ async function createTicket(
 ): Promise<TextChannel> {
   const settings = await getGuildSettings(guild.id);
 
-  const existing = guild.channels.cache.find(
-    c =>
-      c.type === ChannelType.GuildText &&
-      c.topic?.includes(`FERAL ticket owner:${member.id}`) &&
-      !c.topic?.includes("status:closed"),
-  ) as TextChannel | undefined;
-
-  if (existing) return existing;
-
+  const openCount=[...(await guild.channels.fetch()).values()].filter(c=>c?.type===ChannelType.GuildText&&c.topic?.startsWith("FERAL ticket owner:")&&ticketOwnerId(c)===member.id&&!isClosed(c)).length;
+  if(openCount>=3)throw new Error("You already have three open tickets. Please resolve one or ask staff for assistance before opening another.");
   const categoryId = findCategoryForKind(guild, kind) ?? settings.tickets.categoryId;
 
   if (!categoryId) {
@@ -323,6 +318,7 @@ async function createTicket(
     permissionOverwrites: overwrites,
   });
 
+  await updateJson("ticket-kinds",ticketKinds,d=>{d[channel.id]=kind;});
   const ticketKind = TICKET_KINDS[kind];
 
   await channel.send({
@@ -517,6 +513,12 @@ export async function manageOwnerOnlyTicket(guild: Guild, channelId: string, act
   } finally { ticketLocks.delete(channelId); }
 }
 
+async function overlappingTickets(guild:Guild,member:GuildMember,kind:TicketKind):Promise<TextChannel[]>{
+ const kinds=await readJson("ticket-kinds",ticketKinds);
+ const category=findCategoryForKind(guild,kind);
+ const channels=await guild.channels.fetch();
+ return [...channels.values()].filter((c):c is TextChannel=>Boolean(c&&c.type===ChannelType.GuildText&&c.topic?.startsWith("FERAL ticket owner:")&&ticketOwnerId(c)===member.id&&!isClosed(c)&&(kinds[c.id]?kinds[c.id]===kind:category?c.parentId===category:true)));
+}
 export function registerTicketInteractions(client: Client): void {
   client.on("interactionCreate", async interaction => {
     if (!interaction.inCachedGuild()) return;
@@ -547,10 +549,13 @@ export function registerTicketInteractions(client: Client): void {
      * Existing ticket channels are not moved or modified.
      */
     if (
-      interaction.isStringSelectMenu() &&
-      interaction.customId === TICKET_CATEGORY_ID
+      (interaction.isStringSelectMenu() && interaction.customId === TICKET_CATEGORY_ID) ||
+      (interaction.isButton() && interaction.customId.startsWith(duplicatePrefix))
     ) {
-      const selected = interaction.values[0] as TicketKind | undefined;
+      const distinct=interaction.isButton();
+      const parts=interaction.customId.split(":");
+      if(distinct&&parts[4]!==interaction.user.id)return void await interaction.reply({content:"This confirmation belongs to another member.",ephemeral:true});
+      const selected = (interaction.isStringSelectMenu()?interaction.values[0]:parts[3]) as TicketKind | undefined;
 
       if (!selected || !(selected in TICKET_KINDS)) {
         await interaction.reply({
@@ -567,7 +572,14 @@ export function registerTicketInteractions(client: Client): void {
       if (creationLocks.has(creationKey)) return void await interaction.reply({content:"Your ticket is already being created.",ephemeral:true});
       creationLocks.add(creationKey);
       try {
-        await interaction.deferReply({ ephemeral: true });
+        if(distinct&&interaction.isButton())await interaction.deferUpdate();else await interaction.deferReply({ ephemeral: true });
+        const settings=await getGuildSettings(interaction.guildId);
+        if(settings.prevention.duplicateTickets&&!distinct){
+          const existing=await overlappingTickets(interaction.guild,member,selected);
+          if(existing.length){
+            return void await interaction.editReply({content:`You already have an open ticket in this category: ${existing.slice(0,5).map(c=>`<#${c.id}>`).join(", ")}. Please use it if this is the same issue. If this is a separate issue, confirm below.`,components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(duplicatePrefix+selected+":"+member.id).setLabel("Open separate issue").setStyle(ButtonStyle.Secondary))],allowedMentions:{parse:[]}});
+          }
+        }
         const channel = await createTicket(
           interaction.guild,
           member,

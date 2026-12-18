@@ -1,3 +1,4 @@
+import { setManualSlowmode } from "../features/prevention.js";
 import { requireStaff } from "../lib/permissions.js";
 import {
   ChannelType,
@@ -118,10 +119,7 @@ export const slowmodeCommand: BotCommand = {
         return;
       }
 
-      await channel.setRateLimitPerUser(
-        seconds,
-        `Changed by ${interaction.user.tag}`
-      );
+      await setManualSlowmode(channel,seconds,`Changed by ${interaction.user.tag}`);
 
       await interaction.editReply(
         seconds === 0

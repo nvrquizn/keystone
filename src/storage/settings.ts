@@ -6,6 +6,13 @@ function normalizeGuildSettings(settings?: Partial<GuildSettings>): GuildSetting
     ...structuredClone(DEFAULT_GUILD_SETTINGS),
     ...(settings ?? {}),
     logs: { ...(settings?.logs ?? {}) },
+    prevention: {
+      ...structuredClone(DEFAULT_GUILD_SETTINGS.prevention),
+      ...(settings?.prevention ?? {}),
+      modes: {...(settings?.prevention?.modes ?? {})},
+      contextChannels: [...(settings?.prevention?.contextChannels ?? [])],
+      adaptive: {...(settings?.prevention?.adaptive ?? {})},
+    },
     forumGuard: { ...structuredClone(DEFAULT_GUILD_SETTINGS.forumGuard), ...(settings?.forumGuard ?? {}) },
     lfg: { ...structuredClone(DEFAULT_GUILD_SETTINGS.lfg), ...(settings?.lfg ?? {}) },
     tickets: {

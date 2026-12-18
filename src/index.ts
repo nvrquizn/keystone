@@ -1,3 +1,5 @@
+import { registerPrevention } from "./features/prevention.js";
+import { registerReports } from "./features/reports.js";
 import { registerCaseLogWorker } from "./features/case-log.js";
 import { registerAppealPortal } from "./features/appeal-portal.js";
 import { moderationLocks } from "./features/appeals.js";
@@ -17,7 +19,7 @@ import {
   REST,
   Routes,
 } from "discord.js";
-import { commandMap, commands } from "./commands/index.js";
+import { commandMap, commandRegistrationData } from "./commands/index.js";
 import { config } from "./config.js";
 import { registerStickyEvents } from "./features/stickies.js";
 import { registerReminderWorker } from "./features/reminders.js";
@@ -40,6 +42,7 @@ const client = new Client({
 GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.GuildInvites,
+    GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.MessageContent,
   ],
   partials: [Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
@@ -48,6 +51,8 @@ registerStickyEvents(client);
 registerLeveling(client);
 registerTicketInteractions(client);
 registerAutomod(client);
+registerPrevention(client);
+registerReports(client);
 registerForumGuard(client);
 registerForumRestrictionWorker(client);
 registerLfgThreads(client);
@@ -70,7 +75,7 @@ client.once(Events.ClientReady, readyClient => {
     try {
       const guild = await readyClient.guilds.fetch(config.GUILD_ID);
       const existing = await guild.commands.fetch();
-      const expected = commands.map(command => command.data.toJSON());
+      const expected = commandRegistrationData();
       const missing = expected.filter(command => !existing.some(registered => registered.name === command.name));
       console.log(`[commands] Guild ${guild.id}: ${existing.size} registered; missing: ${missing.map(command => command.name).join(", ") || "none"}.`);
       // Update the same guild command registry managed by commands:deploy.ts.

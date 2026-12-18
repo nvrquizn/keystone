@@ -5,9 +5,9 @@ export const helpCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("help").setDescription("Show the bot's main commands."),
   async execute(interaction) {
     const embed = new EmbedBuilder().setColor(0x7f9a8c).setTitle("FERAL bot commands").setDescription([
-      "**Utility** — `/ping`, `/userinfo`, `/serverinfo`, `/rolemembers`, `/whohas`, `/remindme`, `/stopwatch`, `/level`, `/leaderboard`",
-      "**Staff** — `/warn`, `/timeout`, `/kick`, `/ban`, `/notes`, `/add-level`, `/remove-level`, `/add-xp`, `/remove-xp`",
-      "**Server tools** — `/sticky`, `/embed`, `/ticket`, `/setup`, `/selfroles`, `/automod`",
+      "**Utility** — `/report`, `/ping`, `/userinfo`, `/serverinfo`, `/rolemembers`, `/whohas`, `/remindme`, `/stopwatch`, `/level`, `/leaderboard`",
+      "**Staff** — `/redirect`, `/redirections`, `/warn`, `/timeout`, `/kick`, `/ban`, `/notes`, `/add-level`, `/remove-level`, `/add-xp`, `/remove-xp`",
+      "**Server tools** — `/sticky`, `/embed`, `/ticket`, `/setup`, `/selfroles`, `/automod`, `/prevention`",
       "",
       "Some commands only appear for members with the required server permissions.",
     ].join("\n"));

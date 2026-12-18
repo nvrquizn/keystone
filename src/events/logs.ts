@@ -1,3 +1,4 @@
+import { queueLog } from "./consolidation.js";
 import {
   AttachmentBuilder,
   EmbedBuilder,
@@ -271,7 +272,7 @@ async function logMessageDelete(message: Message | PartialMessage): Promise<void
 export function registerLogEvents(client: Client): void {
   // Member joins/leaves.
   client.on(Events.GuildMemberAdd, async member => {
-    await sendLog(member.guild, "joinLeave", new EmbedBuilder()
+    await queueLog(member.guild, "joinLeave", "member:"+member.id, new EmbedBuilder()
       .setColor(GREEN)
       .setTitle("Member joined")
       .setDescription(memberLabel(member))
@@ -299,7 +300,7 @@ export function registerLogEvents(client: Client): void {
       if (added.size) fields.push({ name: "Added", value: clip(added.map(r => `<@&${r.id}>`).join(", ")) });
       if (removed.size) fields.push({ name: "Removed", value: clip(removed.map(r => `<@&${r.id}>`).join(", ")) });
       if (actor) fields.push({ name: "Changed by", value: actor });
-      await sendLog(newMember.guild, "roles", new EmbedBuilder()
+      await queueLog(newMember.guild, "roles", "member:"+newMember.id, new EmbedBuilder()
         .setColor(NEUTRAL)
         .setTitle("Member roles changed")
         .setDescription(memberLabel(newMember))
@@ -336,7 +337,7 @@ export function registerLogEvents(client: Client): void {
 
     for (const guild of client.guilds.cache.values()) {
       if (!guild.members.cache.has(newUser.id)) continue;
-      await sendLog(guild, "members", new EmbedBuilder()
+      await queueLog(guild, "members", "member:"+newUser.id, new EmbedBuilder()
         .setColor(NEUTRAL)
         .setTitle("User profile changed")
         .setDescription(userLabel(newUser))
@@ -493,7 +494,7 @@ export function registerLogEvents(client: Client): void {
     if (oldState.streaming !== newState.streaming) changes.push(`Streaming: ${yesNo(oldState.streaming)} → ${yesNo(newState.streaming)}`);
     if (oldState.selfVideo !== newState.selfVideo) changes.push(`Camera: ${yesNo(oldState.selfVideo)} → ${yesNo(newState.selfVideo)}`);
     if (!changes.length) return;
-    await sendLog(newState.guild, "voice", new EmbedBuilder().setColor(NEUTRAL).setTitle("Voice state changed")
+    await queueLog(newState.guild, "voice", "voice:"+member.id, new EmbedBuilder().setColor(NEUTRAL).setTitle("Voice state changed")
       .setDescription(memberLabel(member)).addFields({ name: "Changes", value: clip(changes.join("\n")) }).setTimestamp());
   });
 
@@ -574,10 +575,9 @@ export function registerLogEvents(client: Client): void {
   // Reactions.
   const logReaction = async (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser, action: "added" | "removed") => {
     if ("bot" in user && user.bot) return;
-    if (reaction.partial) await reaction.fetch().catch(() => undefined);
     const message = reaction.message;
     if (!message.guild) return;
-    await sendLog(message.guild, "reactions", new EmbedBuilder().setColor(NEUTRAL).setTitle(`Reaction ${action}`).addFields(
+    await queueLog(message.guild, "reactions", "reaction:"+message.id, new EmbedBuilder().setColor(NEUTRAL).setTitle(`Reaction ${action}`).addFields(
       { name: "User", value: `<@${user.id}> (${user.id})` },
       { name: "Reaction", value: reaction.emoji.toString() },
       { name: "Channel", value: `<#${message.channelId}>` },

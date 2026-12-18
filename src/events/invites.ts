@@ -1,7 +1,9 @@
+import { queueLog } from "./consolidation.js";
 import { EmbedBuilder, Events, type Client, type Guild } from "discord.js";
 import { sendLog } from "../lib/logging.js";
 
 const cache = new Map<string, Map<string, number>>();
+const pending = new Map<string,Promise<void>>();
 
 async function snapshot(guild: Guild): Promise<void> {
   const invites = await guild.invites.fetch().catch(() => null);
@@ -37,18 +39,23 @@ export function registerInviteTracking(client: Client): void {
     void snapshot(guild);
   });
 
-  client.on(Events.GuildMemberAdd, async member => {
-    const before = cache.get(member.guild.id) ?? new Map<string, number>();
+  client.on(Events.GuildMemberAdd, member => {
+    const guildId=member.guild.id;
+    const next=(pending.get(guildId)??Promise.resolve()).then(async()=>{
+    const before = cache.get(guildId);
     const invites = await member.guild.invites.fetch().catch(() => null);
     if (!invites) return;
-    const used = invites.find(i => (i.uses ?? 0) > (before.get(i.code) ?? 0));
-    cache.set(member.guild.id, new Map(invites.map(i => [i.code, i.uses ?? 0])));
-    if (!used) return;
-    await sendLog(member.guild, "invites", new EmbedBuilder().setColor(0x6ff098).setTitle("Invite used").addFields(
+    const candidates=before?invites.filter(i => before.has(i.code)&&(i.uses??0)>(before.get(i.code)??0)):null;
+    cache.set(guildId, new Map(invites.map(i => [i.code, i.uses ?? 0])));
+    const used=candidates?.size===1?candidates.first():undefined;
+    if (!used || (used.uses??0)-(before?.get(used.code)??0)!==1) return;
+    await queueLog(member.guild, "invites", "member:"+member.id, new EmbedBuilder().setColor(0x6ff098).setTitle("Invite used").addFields(
       { name: "Member", value: `${member.user.tag} (${member.id})` },
       { name: "Invite", value: used.code },
       { name: "Inviter", value: used.inviter ? `${used.inviter.tag} (${used.inviter.id})` : "Unknown" },
       { name: "Uses", value: String(used.uses ?? 0) }
     ).setTimestamp());
+    }).catch(e=>console.error("[invite tracking]",e));
+    pending.set(guildId,next);void next.finally(()=>{if(pending.get(guildId)===next)pending.delete(guildId);});
   });
 }

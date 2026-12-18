@@ -1,3 +1,4 @@
+import { flagMessage } from "./prevention.js";
 import { contentGuardExempt } from "../commands/contentguard.js";
 import { recordAction } from "./moderation-workflow.js";
 import { EmbedBuilder, PermissionFlagsBits, type Client, type Message } from "discord.js";
@@ -24,6 +25,9 @@ export function registerAutomod(client: Client): void {
     const content = message.content.toLowerCase();
     const matched = settings.automod.blockedTerms.find(term => term && content.includes(term));
     if (matched && !contentGuardExempt(message.guild.id,"blocked-term",message.channelId,parent,roles)) {
+      const mode=settings.prevention.modes["blocked-term"]??"enforce";
+      if(mode==="shadow"||mode==="flag"){await flagMessage(message,"blocked-term",mode);return;}
+      if(mode!=="enforce")return;
       const deleted=await message.delete().then(()=>true).catch(()=>false);
       await recordAction(message.guild.id,{actorId:client.user!.id,targetId:message.author.id,action:"automod.blocked-term",reason:"Blocked term rule matched in channel "+message.channelId,outcome:deleted?"succeeded":"failed",incident:message.id});
       await sendLog(message.guild, "moderation", new EmbedBuilder().setColor(0xe86767).setTitle("Automod: blocked term").addFields(
@@ -43,6 +47,9 @@ export function registerAutomod(client: Client): void {
     times.push(now);
     activity.set(key, times);
     if (times.length > settings.automod.spamMessageCount) {
+      const mode=settings.prevention.modes.spam??"enforce";
+      if(mode==="shadow"||mode==="flag"){await flagMessage(message,"spam",mode);return;}
+      if(mode!=="enforce")return;
       const deleted=await message.delete().then(()=>true).catch(()=>false);
       await recordAction(message.guild.id,{actorId:client.user!.id,targetId:message.author.id,action:"automod.spam",reason:"Message spam in channel "+message.channelId,outcome:deleted?"succeeded":"failed",incident:message.id});
       await sendLog(message.guild, "moderation", new EmbedBuilder().setColor(0xe86767).setTitle("Automod: message spam").addFields(
