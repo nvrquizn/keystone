@@ -1,3 +1,4 @@
+import { registerCaseLogWorker } from "./features/case-log.js";
 import { registerAppealPortal } from "./features/appeal-portal.js";
 import { moderationLocks } from "./features/appeals.js";
 import { registerEventWorker, registerAvailabilityMentionNotices } from "./commands/staff-events.js";
@@ -57,6 +58,7 @@ registerSelfRoleInteractions(client);
 registerRoleMappings(client);
 registerReminderWorker(client);
 registerWarningWorker(client);
+registerCaseLogWorker(client);
 registerEventWorker(client);
 registerAvailabilityMentionNotices(client);
 registerAppealPortal(client);
