@@ -49,7 +49,9 @@ export async function archiveEvidence(i: ChatInputCommandInteraction, caseId: st
     let total=0;
     for (const attachment of incoming) {
       const url = new URL(attachment.url);
-      if (url.protocol !== "https:" || url.username || url.password || !["cdn.discordapp.com","media.discordapp.net"].includes(url.hostname) || !url.pathname.startsWith("/attachments/")) throw new Error("Evidence must be a Discord-uploaded attachment.");
+      // Slash-command uploads may use Discord's short-lived ephemeral attachment route.
+      const attachmentPath = url.pathname.startsWith("/attachments/") || url.pathname.startsWith("/ephemeral-attachments/");
+      if (url.protocol !== "https:" || url.port || url.username || url.password || !["cdn.discordapp.com","media.discordapp.net"].includes(url.hostname) || !attachmentPath) throw new Error("Evidence must be a Discord-uploaded attachment.");
       const response = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(30_000)});
       if (!response.ok || !response.body) throw new Error("Could not download evidence. Please upload it again.");
       const reader=response.body.getReader(), chunks:Uint8Array[]=[];
