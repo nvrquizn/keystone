@@ -718,7 +718,7 @@ export const dmCommand: BotCommand = {
 export const purgeCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName("purge")
-    .setDescription("Delete recent messages from this channel, optionally from one user.")
+    .setDescription("Delete recent messages from this channel or thread, optionally from one user.")
     .setDMPermission(false)
     .setDefaultMemberPermissions(null)
     .addIntegerOption(o =>
@@ -736,10 +736,27 @@ export const purgeCommand: BotCommand = {
     const channel = interaction.channel;
     if (
       !channel ||
-      (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement)
+      (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement && !channel.isThread())
     ) {
       return void await interaction.reply({
-        content: "This command can only be used in a standard server text channel.",
+        content: "This command can only be used in a server text channel or thread (including forum posts).",
+        ephemeral: true,
+      });
+    }
+
+    if (channel.isThread() && channel.archived) {
+      return void await interaction.reply({
+        content: "Reopen this thread before purging messages.",
+        ephemeral: true,
+      });
+    }
+    if (!interaction.appPermissions.has([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.ManageMessages,
+    ])) {
+      return void await interaction.reply({
+        content: "Keystone needs View Channel, Read Message History, and Manage Messages permissions here.",
         ephemeral: true,
       });
     }
@@ -752,7 +769,11 @@ export const purgeCommand: BotCommand = {
 
     const fetched = await channel.messages.fetch({ limit: 100 });
     const selected = fetched
-      .filter(message => !message.pinned && (!user || message.author.id === user.id))
+      // A forum/media post's starter message has the same ID as its thread.
+      // Preserve it, as well as pinned messages, regardless of the requested amount.
+      .filter(message => !message.pinned
+        && (!channel.isThread() || message.id !== channel.id)
+        && (!user || message.author.id === user.id))
       .first(amount);
 
     const deleted = await channel.bulkDelete(selected, true);
@@ -777,7 +798,7 @@ export const purgeCommand: BotCommand = {
     await interaction.editReply(
       `Deleted **${deleted.size}** message(s)${user ? ` from ${targetLabel(user)}` : ""}.` +
       (deleted.size < amount
-        ? " Some requested messages may have been too old for Discord bulk deletion or outside the 100 most recent messages."
+        ? " Pinned messages and thread starter posts are preserved. Messages may also be too old for Discord bulk deletion or outside the 100 most recent messages."
         : ""),
     );
   },
