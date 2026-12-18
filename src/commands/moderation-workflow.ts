@@ -1,3 +1,4 @@
+import { collectCases, caseKey, actionLabel, formatCase } from "../features/case-log-core.js";
 import { archiveEvidence, listEvidence, evidenceFile, logEvidence } from "../features/case-evidence.js";
 import { AttachmentBuilder, PermissionFlagsBits as P, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
@@ -16,8 +17,8 @@ const choices = [
 ];
 const quiet = {ephemeral:true, allowedMentions:{parse:[] as never[]}};
 async function showFile(i:ChatInputCommandInteraction, title:string, body:string, name:string):Promise<void> {
-  if(body.length<1700) await i.reply({...quiet,content:title+"\n"+body});
-  else await i.reply({...quiet,content:title,files:[new AttachmentBuilder(Buffer.from(body),{name})]});
+  const payload = body.length<1700 ? {content:title+"\n"+body,allowedMentions:quiet.allowedMentions} : {content:title,files:[new AttachmentBuilder(Buffer.from(body),{name})],allowedMentions:quiet.allowedMentions};
+  if (i.deferred || i.replied) await i.editReply(payload); else await i.reply({...quiet,...payload});
 }
 export const permissionsCommand:BotCommand={
   data:new SlashCommandBuilder().setName("permissions").setDescription("Configure Keystone role scopes").setDMPermission(false)
@@ -107,7 +108,7 @@ export const warningRoleCommand:BotCommand={
    await i.editReply("Warning role "+sub+" complete. Reconciliation failures: "+failures+".");
  }
 };
-const line=(a:Awaited<ReturnType<typeof getAudit>>[number])=>new Date(a.at).toISOString()+" | "+a.id+" | "+a.action+" | "+a.outcome+" | staff "+a.actorId+" | target "+(a.targetId??"—")+" | "+a.reason+(a.dmDelivered===undefined?"":" | DM delivered: "+a.dmDelivered)+(a.appealable===undefined?"":" | Appealable: "+(a.appealable?"Yes":"No"));
+const line=(a:Awaited<ReturnType<typeof getAudit>>[number])=>new Date(a.at).toISOString()+" | "+a.id+" | "+a.action+" | "+a.outcome+" | staff "+a.actorId+" | target "+(a.targetId??"—")+" | "+a.reason+(a.dmDelivered===undefined?"":" | DM delivered: "+a.dmDelivered)+(a.groupId?" | Case: "+a.groupId:"")+(a.durationMs?" | Duration: "+actionLabel(a):"")+(a.expiresAt===undefined?"":" | Expires: "+(a.expiresAt===null?"Never":new Date(a.expiresAt).toISOString()))+(a.appealable===undefined?"":" | Appealable: "+(a.appealable?"Yes":"No"));
 export const historyCommand:BotCommand={
  data:new SlashCommandBuilder().setName("history").setDescription("View private moderation history").setDMPermission(false)
  .addUserOption(o=>o.setName("user").setDescription("Member"))
@@ -135,34 +136,50 @@ export const historyCommand:BotCommand={
  }
 };
 export const caseCommand:BotCommand={
- data:new SlashCommandBuilder().setName("case").setDescription("Inspect a recorded moderation case").setDMPermission(false)
- .addSubcommand(s=>s.setName("view").setDescription("View case details").addStringOption(o=>o.setName("id").setDescription("Case ID").setRequired(true)))
+ data:new SlashCommandBuilder().setName("case").setDescription("Inspect and search recorded moderation cases").setDMPermission(false)
+ .addSubcommand(s=>s.setName("search").setDescription("Search disciplinary cases and staff DMs")
+   .addUserOption(o=>o.setName("user").setDescription("Member"))
+   .addStringOption(o=>o.setName("user-id").setDescription("Discord user ID"))
+   .addUserOption(o=>o.setName("staff").setDescription("Staff member"))
+   .addStringOption(o=>o.setName("type").setDescription("Action type, e.g. warning, timeout, ban, dm"))
+   .addStringOption(o=>o.setName("query").setDescription("Username, case ID or text in reason/message")))
+ .addSubcommand(s=>s.setName("view").setDescription("View case details").addStringOption(o=>o.setName("id").setDescription("Case or record ID").setRequired(true)))
  .addSubcommand(s=>s.setName("evidence").setDescription("Retrieve one archived evidence attachment privately").addStringOption(o=>o.setName("id").setDescription("Case ID or warning record ID").setRequired(true)).addIntegerOption(o=>o.setName("index").setDescription("Evidence number shown by case view").setMinValue(1).setRequired(true)))
  .addSubcommand(s=>s.setName("evidence-add").setDescription("Archive additional staff-only evidence for an existing case").addStringOption(o=>o.setName("id").setDescription("Case ID or warning record ID").setRequired(true)).addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment").setRequired(true)).addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional attachment")).addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional attachment"))),
  async execute(i){
-   if(!i.inCachedGuild()||!(await requireStaff(i)))return;
-   const id=i.options.getString("id",true), record=(await getAudit(i.guild.id)).find(a=>a.id===id||a.linkedCase===id);
-   if(!record?.targetId||!/^(warn|warning|unwarn|timeout|kick|ban|unban|softban|dm|note|forumrestrict)/.test(record.action)){await i.reply({...quiet,content:"No matching moderation case. Legacy notes can be viewed with /history."});return;}
-   const sub=i.options.getSubcommand();
+   if(!i.inCachedGuild())return;
+   await i.deferReply({ephemeral:true});
+   if(!(await hasScope(i,"moderation.all"))){await i.editReply("Staff access required.");return;}
+   const sub=i.options.getSubcommand(), audit=await getAudit(i.guild.id);
+   const groups=collectCases(audit);
+   if (sub==="search") {
+     const id=i.options.getUser("user")?.id??i.options.getString("user-id");
+     if (id&&!/^\d{17,20}$/.test(id)){await i.editReply("Supply a valid Discord user ID.");return;}
+     const staff=i.options.getUser("staff")?.id,type=i.options.getString("type")?.toLowerCase(),query=i.options.getString("query")?.toLowerCase().trim();
+     const matches=[...groups.values()].filter(g=>g.some(a=>(!id||a.targetId===id)&&(!staff||a.actorId===staff)&&(!type||a.action===type||a.action.startsWith(type+"."))&&(!query||[a.id,a.groupId,a.linkedCase,a.targetId,a.targetUsername,a.reason].some(v=>v?.toLowerCase().includes(query))))).sort((a,b)=>b[0]!.at-a[0]!.at);
+     await showFile(i,"**Case search — "+matches.length+" matching cases** (latest 25)",matches.slice(0,25).map(g=>formatCase(g)).join("\n\n")||"No matches.","case-search.txt");return;
+   }
+   const id=i.options.getString("id",true), record=audit.find(a=>a.id===id)||audit.find(a=>a.linkedCase===id&&a.action==="warning")||audit.find(a=>a.linkedCase===id);
+   if(!record?.targetId||!/^(warn|warning|unwarn|timeout|kick|ban|unban|softban|dm|note|forumrestrict|appeal\.unban)/.test(record.action)){await i.editReply("No matching moderation case. Legacy notes can be viewed with /history.");return;}
+   const records=groups.get(caseKey(record))??[record];
    if (sub==="evidence-add") {
-     await i.deferReply({ephemeral:true});
      try {
        const files=await archiveEvidence(i,record.id);
        const logged=await logEvidence(i.guild,record.id,files);
        await recordAction(i.guild.id,{actorId:i.user.id,targetId:record.targetId,action:"case.evidence-add",reason:`Archived ${files.length} attachment(s)`,outcome:"succeeded",linkedCase:record.id});
-       await i.editReply(`Archived ${files.length} attachment(s) for case ${record.id}.`+(logged?"":" Private log delivery unavailable; use /case evidence."));
+       await i.editReply(`Archived ${files.length} attachment(s) for case ${caseKey(record)}.`+(logged?"":" Private log delivery unavailable; use /case evidence."));
      } catch(error) { console.error("[case-evidence] add failed",error instanceof Error?error.name:"error"); await i.editReply("Evidence could not be added. Check the files, case limit and bot storage."); }
      return;
    }
-   const evidence=await listEvidence(i.guild.id,record.id);
+   const evidence=(await Promise.all(records.map(async a=>(await listEvidence(i.guild.id,a.id)).map(e=>({entry:e,actionId:a.id}))))).flat();
    if (sub==="evidence") {
-     const entry=evidence[i.options.getInteger("index",true)-1];
-     if (!entry) { await i.reply({...quiet,content:"No evidence at that index. Use /case view."}); return; }
-     await i.reply({...quiet,content:`Evidence for case ${record.id}.`,files:[evidenceFile(i.guild.id,record.id,entry)]});
+     const item=evidence[i.options.getInteger("index",true)-1];
+     if (!item) { await i.editReply("No evidence at that index. Use /case view."); return; }
+     await i.editReply({content:`Evidence for case ${caseKey(record)}.`,files:[evidenceFile(i.guild.id,item.actionId,item.entry)],allowedMentions:quiet.allowedMentions});
      return;
    }
-   const details=evidence.length?"\n\nEvidence (use /case evidence):\n"+evidence.map((e,n)=>`${n+1}. ${e.name} — ${e.size} bytes | added by ${e.actorId}`).join("\n"):"\nNo archived evidence.";
-   await showFile(i,"**Moderation case**",line(record)+details,"case.txt");
+   const details=evidence.length?"\n\nEvidence (use /case evidence):\n"+evidence.map(({entry:e},n)=>`${n+1}. ${e.name} — ${e.size} bytes | added by ${e.actorId}`).join("\n"):"\nNo archived evidence.";
+   await showFile(i,"**Moderation case**",formatCase(records)+"\n\nIndividual records:\n"+records.map(line).join("\n")+details,"case.txt");
  }
 };
 export const auditCommand:BotCommand={
