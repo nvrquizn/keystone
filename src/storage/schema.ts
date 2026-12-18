@@ -1,4 +1,4 @@
-export type LogKind = "general" | "moderation" | "tickets" | "joinLeave" | "messages" | "members" | "channels" | "roles" | "voice" | "server" | "reactions" | "invites";
+export type LogKind = "cases" | "general" | "moderation" | "tickets" | "joinLeave" | "messages" | "members" | "channels" | "roles" | "voice" | "server" | "reactions" | "invites";
 
 export interface LevelTier {
   level: number;
@@ -31,6 +31,7 @@ export interface GuildSettings {
   forumGuard: ForumGuardSettings;
   lfg: LfgSettings;
   logs: Partial<Record<LogKind, string>>;
+  caseLogEnabledAt?: number;
   tickets: {
     categoryId?: string;
     staffRoleIds: string[];
