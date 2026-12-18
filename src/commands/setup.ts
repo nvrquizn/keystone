@@ -5,7 +5,7 @@ import { updateGuildSettings } from "../storage/settings.js";
 import type { LogKind } from "../storage/schema.js";
 import { syncRoleMappingsForMember } from "../features/role-mapping.js";
 
-const logChoices = ["general", "moderation", "tickets", "joinLeave", "messages", "members", "channels", "roles", "voice", "server", "reactions", "invites"] as const;
+const logChoices = ["cases", "general", "moderation", "tickets", "joinLeave", "messages", "members", "channels", "roles", "voice", "server", "reactions", "invites"] as const;
 
 export const setupCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("setup").setDescription("Configure FERAL bot systems.")
@@ -47,8 +47,17 @@ export const setupCommand: BotCommand = {
     if (sub === "log") {
       const type = interaction.options.getString("type", true) as LogKind;
       const channel = interaction.options.getChannel("channel", true);
-      await updateGuildSettings(interaction.guild.id, s => { s.logs[type] = channel.id; });
-      await interaction.reply({ content: `${type} logs will be sent to ${channel}.`, ephemeral: true });
+      if (type === "cases") {
+        const target = await interaction.guild.channels.fetch(channel.id);
+        if (!target?.isSendable() || !("permissionsFor" in target) || target.permissionsFor(interaction.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) !== false) {
+          await interaction.reply({ content: "Select a private staff-only case log channel. @everyone must not have View Channel.", ephemeral: true }); return;
+        }
+      }
+      await updateGuildSettings(interaction.guild.id, s => {
+        if (type === "cases" && (s.logs.cases !== channel.id || !s.caseLogEnabledAt)) s.caseLogEnabledAt = Date.now();
+        s.logs[type] = channel.id;
+      });
+      await interaction.reply({ content: `${type} logs will be sent to ${channel}.`+(type==="cases"?" Ensure that only authorized staff can view this channel, including through role and member overrides. New cases will be published automatically.":""), ephemeral: true });
       return;
     }
     if (sub === "leveling") {
