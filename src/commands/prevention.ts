@@ -3,7 +3,7 @@ import type { BotCommand } from "../lib/command.js";
 import { requireOwner, hasScope, canTarget } from "../lib/permissions.js";
 import { getGuildSettings, updateGuildSettings } from "../storage/settings.js";
 import { contextualRules, type ContextRule, type RuleMode } from "../features/prevention-core.js";
-import { activeRedirections, disableAdaptive, flagStats, privateStaffChannel, saveRedirection } from "../features/prevention.js";
+import { activeRedirections, disableAdaptive, flagStats, inspectStaffChannel, isPublicViewerRole, privateStaffChannel, saveRedirection } from "../features/prevention.js";
 import { recordAction } from "../features/moderation-workflow.js";
 const rules=[...contextualRules,"blocked-term","spam"] as const;
 export const preventionCommand:BotCommand={
@@ -11,6 +11,10 @@ export const preventionCommand:BotCommand={
  .addSubcommand(s=>s.setName("destination").setDescription("Set a private staff channel for reports or flags")
   .addStringOption(o=>o.setName("type").setDescription("Destination").setRequired(true).addChoices({name:"Reports",value:"reports"},{name:"Contextual flags",value:"flags"}))
   .addChannelOption(o=>o.setName("channel").setDescription("Private staff-only channel").addChannelTypes(ChannelType.GuildText).setRequired(true)))
+ .addSubcommand(s=>s.setName("viewer").setDescription("Approve or remove an existing staff-only role grant for one destination")
+  .addChannelOption(o=>o.setName("channel").setDescription("Private staff-only channel").addChannelTypes(ChannelType.GuildText).setRequired(true))
+  .addRoleOption(o=>o.setName("role").setDescription("Role already restricted to trusted staff").setRequired(true))
+  .addBooleanOption(o=>o.setName("allowed").setDescription("Approve this existing viewer role").setRequired(true)))
  .addSubcommand(s=>s.setName("mode").setDescription("Configure an individual detection rule")
   .addStringOption(o=>o.setName("rule").setDescription("Detection rule").setRequired(true).addChoices(...rules.map(r=>({name:r,value:r}))))
   .addStringOption(o=>o.setName("mode").setDescription("Mode; contextual rules cannot enforce").setRequired(true).addChoices(...["disabled","shadow","flag","enforce"].map(r=>({name:r,value:r})))))
@@ -35,9 +39,27 @@ export const preventionCommand:BotCommand={
   const sub=i.options.getSubcommand(), gid=i.guildId;
   if(sub==="destination"){
     const type=i.options.getString("type",true),ch=i.options.getChannel("channel",true);
-    if(!(await privateStaffChannel(i.guild,ch.id)))return void await i.editReply("Select a staff-only channel. @everyone must be denied View Channel, and explicit viewer grants must be limited to authorized moderators, administrators or Keystone.");
+    const inspection=await inspectStaffChannel(i.guild,ch.id);
+    if(!inspection.channel)return void await i.editReply({content:("Cannot configure this destination:\n"+inspection.problems.map(p=>"- "+p).join("\n")).slice(0,1950),allowedMentions:{parse:[]}});
     await updateGuildSettings(gid,s=>{if(type==="reports")s.prevention.reportsChannelId=ch.id;else s.prevention.flagsChannelId=ch.id;});
     return void await i.editReply(`${type} destination set to <#${ch.id}>.`);
+  }
+  if(sub==="viewer"){
+    const ch=i.options.getChannel("channel",true),role=i.options.getRole("role",true),allowed=i.options.getBoolean("allowed",true);
+    if(allowed){
+      const channel=await i.guild.channels.fetch(ch.id).catch(()=>null),settings=await getGuildSettings(gid);
+      if(channel?.type!==ChannelType.GuildText||channel.permissionsFor(i.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)!==false)
+        return void await i.editReply("Select a private text channel with @everyone denied View Channel.");
+      if(role.id===gid||isPublicViewerRole(settings,role.id,gid))return void await i.editReply("Cannot approve @everyone, a self-role, a level tier or a role mapped from a publicly obtainable role.");
+      if(!channel.permissionOverwrites.cache.get(role.id)?.allow.has(PermissionFlagsBits.ViewChannel))
+        return void await i.editReply("This role must already have an explicit View Channel grant. This command never adds Discord permissions.");
+    }
+    await updateGuildSettings(gid,s=>{
+      const ids=s.prevention.viewerRoles[ch.id]??[];
+      const next=allowed?[...new Set([...ids,role.id])]:ids.filter(id=>id!==role.id);
+      if(next.length)s.prevention.viewerRoles[ch.id]=next;else delete s.prevention.viewerRoles[ch.id];
+    });
+    return void await i.editReply({content:`${allowed?"Approved":"Removed additional approval for"} <@&${role.id}> in <#${ch.id}>. No Discord permissions or moderation scopes were changed. ${allowed?"Retry /prevention destination.":"Existing moderator or ticket-staff authorisations are unaffected."}`,allowedMentions:{parse:[]}});
   }
   if(sub==="mode"){
     const rule=i.options.getString("rule",true) as ContextRule|"blocked-term"|"spam",mode=i.options.getString("mode",true) as RuleMode;

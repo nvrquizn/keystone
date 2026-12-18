@@ -11,6 +11,7 @@ function normalizeGuildSettings(settings?: Partial<GuildSettings>): GuildSetting
       ...(settings?.prevention ?? {}),
       modes: {...(settings?.prevention?.modes ?? {})},
       contextChannels: [...(settings?.prevention?.contextChannels ?? [])],
+      viewerRoles: structuredClone(settings?.prevention?.viewerRoles ?? {}),
       adaptive: {...(settings?.prevention?.adaptive ?? {})},
     },
     forumGuard: { ...structuredClone(DEFAULT_GUILD_SETTINGS.forumGuard), ...(settings?.forumGuard ?? {}) },

@@ -37,6 +37,7 @@ export interface GuildSettings {
     reportsChannelId?: string;
     flagsChannelId?: string;
     contextChannels: string[];
+    viewerRoles: Record<string, string[]>;
     modes: Partial<Record<ContextRule | "blocked-term" | "spam", RuleMode>>;
     adaptive: Record<string, {thresholds: number[]}>;
     duplicateTickets: boolean;
@@ -72,7 +73,7 @@ export interface SettingsFile {
 
 export const DEFAULT_GUILD_SETTINGS: GuildSettings = {
   logs: {},
-  prevention: { modes: {}, contextChannels: [], adaptive: {}, duplicateTickets: true, consolidateLogs: true },
+  prevention: { modes: {}, contextChannels: [], viewerRoles: {}, adaptive: {}, duplicateTickets: true, consolidateLogs: true },
   forumGuard: { enabled: false, publicDuplicateReminder: false, publicBumpReminder: true },
   lfg: { enabled: false, deleteOffTopic: false },
   tickets: { staffRoleIds: [] },

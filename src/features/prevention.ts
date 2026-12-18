@@ -1,4 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, Events, PermissionFlagsBits as P, type Client, type Guild, type Message, type TextChannel } from "discord.js";
+import type { GuildSettings } from "../storage/schema.js";
 import { getGuildSettings, updateGuildSettings } from "../storage/settings.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 import { getPolicy, memberHasScope } from "../lib/permissions.js";
@@ -13,23 +14,55 @@ export async function saveRedirection(guildId:string,record:Redirection) {
 export async function activeRedirections(guildId:string, channelId:string, userId?:string, now=Date.now()) {
   return ((await readJson("redirections",redirectsDefault))[guildId]??[]).filter(r=>r.channelId===channelId&&activeAt(r.issued,r.expires,now)&&(!r.targetId||!userId||r.targetId===userId));
 }
-// Never fall back to a public log. Reject explicit non-staff grants.
-export async function privateStaffChannel(guild:Guild,id?:string):Promise<TextChannel|null> {
-  if (!id) return null;
-  const channel=await guild.channels.fetch(id).catch(()=>null);
-  if(channel?.type!==ChannelType.GuildText || channel.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel)!==false) return null;
-  const policy=await getPolicy(guild.id);
-  for(const ow of channel.permissionOverwrites.cache.values()){
-    if(!ow.allow.has(P.ViewChannel)) continue;
-    if(ow.type===0){
-      const role=guild.roles.cache.get(ow.id);
-      if(!role || !(role.permissions.has(P.Administrator)||policy.roles[ow.id]?.includes("moderation.all")||(!policy.configured&&role.permissions.has(P.ModerateMembers))||guild.members.me?.roles.cache.has(ow.id)&&role.managed)) return null;
-    } else if(ow.id!==guild.client.user.id&&ow.id!==guild.ownerId){
-      const member=await guild.members.fetch(ow.id).catch(()=>null);
-      if(!member||!(await memberHasScope(member,"moderation.all"))) return null;
+// A destination approval never grants Discord permissions or command scopes.
+export function isPublicViewerRole(settings:GuildSettings,roleId:string,guildId:string):boolean {
+  const publicRoles=new Set([guildId,...settings.selfRoles,...settings.leveling.tiers.map(t=>t.roleId)]);
+  // Include roles reachable through mappings from known publicly obtainable roles.
+  for(let changed=true;changed;){
+    changed=false;
+    for(const m of settings.roleMappings) if(publicRoles.has(m.triggerRoleId)&&!publicRoles.has(m.targetRoleId)){
+      publicRoles.add(m.targetRoleId);changed=true;
     }
   }
-  return channel;
+  return publicRoles.has(roleId);
+}
+export function isApprovedViewerRole(settings:GuildSettings,channelId:string,roleId:string,guildId:string):boolean {
+  return !isPublicViewerRole(settings,roleId,guildId) &&
+    (settings.tickets.staffRoleIds.includes(roleId) || (settings.prevention.viewerRoles[channelId]??[]).includes(roleId));
+}
+// Never fall back to a public log. Reject explicit non-staff grants.
+export async function inspectStaffChannel(guild:Guild,id?:string):Promise<{channel:TextChannel|null;problems:string[]}> {
+  if (!id) return {channel:null,problems:["No destination configured."]};
+  const channel=await guild.channels.fetch(id).catch(()=>null);
+  if(channel?.type!==ChannelType.GuildText) return {channel:null,problems:["Select an accessible server text channel."]};
+  const problems:string[]=[];
+  if(channel.permissionsFor(guild.roles.everyone)?.has(P.ViewChannel)!==false)
+    problems.push("@everyone can view this channel. Deny View Channel for @everyone.");
+  const [policy,settings]=await Promise.all([getPolicy(guild.id),getGuildSettings(guild.id)]);
+  for(const ow of channel.permissionOverwrites.cache.values()){
+    if(!ow.allow.has(P.ViewChannel)||ow.id===guild.id) continue;
+    if(ow.type===0){
+      const role=guild.roles.cache.get(ow.id);
+      if(!role){problems.push(`Unknown role (ID: ${ow.id}) has View Channel allowed.`);continue;}
+      const label=`Role **${role.name}** (${role.id})`;
+      if(isPublicViewerRole(settings,ow.id,guild.id)){
+        problems.push(`${label} is obtainable through a public role, self-role or level tier. Remove its View Channel grant.`);continue;
+      }
+      if(!(role.permissions.has(P.Administrator)||policy.roles[ow.id]?.includes("moderation.all")||(!policy.configured&&role.permissions.has(P.ModerateMembers))||guild.members.me?.roles.cache.has(ow.id)&&role.managed||isApprovedViewerRole(settings,channel.id,ow.id,guild.id)))
+        problems.push(`${label} has View Channel allowed but is not recognised as staff. If it is genuinely staff-only, use /prevention viewer to approve it for this channel.`);
+    } else if(ow.id!==guild.client.user.id&&ow.id!==guild.ownerId){
+      const member=await guild.members.fetch(ow.id).catch(()=>null);
+      if(!member||!(await memberHasScope(member,"moderation.all")))
+        problems.push(`Member ${member?.user.tag??ow.id} (${ow.id}) has an individual View Channel grant and is not an authorised moderator.`);
+    }
+  }
+  const bot=guild.members.me;
+  if(!bot||!channel.permissionsFor(bot)?.has([P.ViewChannel,P.SendMessages,P.EmbedLinks,P.AttachFiles]))
+    problems.push("Keystone needs View Channel, Send Messages, Embed Links and Attach Files in this channel.");
+  return {channel:problems.length?null:channel,problems};
+}
+export async function privateStaffChannel(guild:Guild,id?:string):Promise<TextChannel|null> {
+  return (await inspectStaffChannel(guild,id)).channel;
 }
 type Flag={id:string; rule:string; mode:RuleMode; targetId:string; channelId:string; messageId:string; at:number; review?:string; reviewer?:string};
 const emptyFlags:Record<string,Flag[]>={};
