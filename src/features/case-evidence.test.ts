@@ -11,9 +11,10 @@ test("evidence is archived, retrievable and supplied as an actual DM attachment"
   const {archiveEvidence,listEvidence,evidenceFile,deliverNotice}=await import("./case-evidence.js");
   const guild="123456789012345678", caseId=crypto.randomUUID();
   const originalFetch=globalThis.fetch;
+  let attachmentUrl="https://cdn.discordapp.com/attachments/1/2/proof.png";
   globalThis.fetch=async()=>new Response(new Uint8Array([1,2,3]));
   try {
-    const i={guildId:guild,user:{id:"987654321098765432"},options:{getAttachment:(name:string)=>name==="evidence"?{name:"proof.png",size:3,url:"https://cdn.discordapp.com/attachments/1/2/proof.png"}:null}} as unknown as ChatInputCommandInteraction;
+    const i={guildId:guild,user:{id:"987654321098765432"},options:{getAttachment:(name:string)=>name==="evidence"?{name:"proof.png",size:3,url:attachmentUrl}:null}} as unknown as ChatInputCommandInteraction;
     const files=await archiveEvidence(i,caseId);
     assert.equal(files.length,1);
     const evidence=await listEvidence(guild,caseId);
@@ -32,5 +33,27 @@ test("evidence is archived, retrievable and supplied as an actual DM attachment"
     globalThis.fetch=async()=>new Response(new Uint8Array([1,2,3,4]));
     await assert.rejects(()=>archiveEvidence(i,caseId),/allowed size/);
     assert.equal((await listEvidence(guild,caseId)).length,1);
+    // Interaction attachment uploads can use signed ephemeral CDN URLs.
+    attachmentUrl="https://cdn.discordapp.com/ephemeral-attachments/1/2/proof.png?ex=abc&is=def&hm=123";
+    globalThis.fetch=async(input,init)=>{
+      assert.equal(String(input),attachmentUrl);
+      assert.equal(init?.redirect,"error");
+      return new Response(new Uint8Array([1,2,3]));
+    };
+    assert.equal((await archiveEvidence(i,caseId)).length,1);
+    assert.equal((await listEvidence(guild,caseId)).length,2);
+    globalThis.fetch=async()=>{assert.fail("Untrusted evidence URL must not be fetched");};
+    for (const invalid of [
+      "https://example.com/ephemeral-attachments/1/2/proof.png",
+      "https://cdn.discordapp.com.example.com/attachments/1/2/proof.png",
+      "https://cdn.discordapp.com:444/attachments/1/2/proof.png",
+      "https://cdn.discordapp.com/other/proof.png",
+      "http://cdn.discordapp.com/attachments/1/2/proof.png",
+      "https://username@cdn.discordapp.com/attachments/1/2/proof.png",
+    ]) {
+      attachmentUrl=invalid;
+      await assert.rejects(()=>archiveEvidence(i,caseId),/Discord-uploaded attachment/);
+    }
+    assert.equal((await listEvidence(guild,caseId)).length,2);
   } finally {globalThis.fetch=originalFetch;await fs.rm(dir,{recursive:true,force:true});}
 });
