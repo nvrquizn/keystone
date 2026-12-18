@@ -133,7 +133,7 @@ export const warnCommand: BotCommand = {
     const note=await addModNote(guild.id,user.id,interaction.user.id,reason+"\nExpires: "+(expiry?.toISOString()??"Never"),"warning");
     const delivered=await sendStaffDM(user,`**You have received a warning in ${guild.name}.**\nReason: ${reason}\nExpires: ${expiry?discordTimestamp(expiry):"Never"}\nRecord ID: ${note.id}
 Case ID: ${caseId}`,evidence);
-    await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"warning",reason,outcome:"succeeded",dmDelivered:delivered,linkedCase:note.id,incident:interaction.options.getString("incident")??undefined},caseId);
+    await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"warning",reason,expiresAt:expiry?.getTime()??null,outcome:"succeeded",dmDelivered:delivered,linkedCase:note.id,incident:interaction.options.getString("incident")??undefined},caseId);
     let suffix="";
     if(finalStrike){
       const banReason="Three or more active warnings (final warning "+note.id+")";
@@ -148,7 +148,7 @@ Case ID: ${caseId}`,evidence);
         console.error("[final strike]",error);
         if(banDm)await sendBanFailureCorrection(user,guild.name,banCaseId);
       }
-      await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban.automatic",reason:banReason,outcome:banApplied?"succeeded":"failed",appealable:true,dmDelivered:banDm,linkedCase:note.id},banCaseId);
+      await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"ban.automatic",reason:banReason,outcome:banApplied?"succeeded":"failed",appealable:true,dmDelivered:banDm,linkedCase:note.id},banCaseId);
       suffix=banApplied?" Permanent ban completed. Ban case: "+banCaseId+"."+dmResultSuffix(banDm):" **AUTOMATIC BAN FAILED. Staff must review immediately.** Case: "+banCaseId+".";
     }else{
       try {await syncWarningRole(guild,user.id);}catch(e){console.error("[warning-role]",e);suffix=" Warning saved, but role synchronization failed.";}
@@ -198,7 +198,7 @@ export const unwarnCommand: BotCommand = {
       `Reason: ${reason}`,
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"unwarn",reason:reason,outcome:"succeeded",linkedCase:reversal.id,dmDelivered:delivered});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"unwarn",reason:reason,outcome:"succeeded",linkedCase:reversal.id,dmDelivered:delivered});
     await syncWarningRole(interaction.guild,user.id).catch(e=>console.error("[warning-role]",e));
     await sendLog(
       interaction.guild,
@@ -271,9 +271,10 @@ export const timeoutCommand: BotCommand = {
     const evidence=await prepareEvidence(interaction,caseId);
     if (!evidence) return;
 
-    try { await member.timeout(duration, reason); }
+    let expiresAt: number;
+    try { const timedOut = await member.timeout(duration, reason); expiresAt = timedOut.communicationDisabledUntilTimestamp ?? Date.now()+duration; }
     catch(error) {
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason,outcome:"failed"},caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"timeout",reason,outcome:"failed"},caseId);
       await interaction.editReply(`Timeout failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
     }
 
@@ -285,7 +286,7 @@ export const timeoutCommand: BotCommand = {
       evidence,
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason:reason + ' | Duration: ' + durationText,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"timeout",reason,durationMs:duration,expiresAt,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -355,11 +356,11 @@ export const kickCommand: BotCommand = {
     try { await member.kick(reason); }
     catch(error) {
       await user.send({content:`Correction: the kick for case ${caseId} did not complete.`,allowedMentions:{parse:[]}}).catch(()=>undefined);
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason,outcome:"failed",dmDelivered:delivered},caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"kick",reason,outcome:"failed",dmDelivered:delivered},caseId);
       await interaction.editReply(`Kick failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
     }
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason:reason,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"kick",reason:reason,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -441,7 +442,7 @@ export const banCommand: BotCommand = {
       await interaction.guild.members.ban(user.id,{reason:markedBanReason(reason,caseId),deleteMessageSeconds:days*86_400});
     } catch(error) {
       await sendBanFailureCorrection(user,interaction.guild.name,caseId);
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason,outcome:"failed",appealable,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"ban",reason,outcome:"failed",appealable,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
       console.error("[ban] Discord ban failed",error);
       await interaction.editReply("Ban failed for "+targetLabel(user)+". Case ID: "+caseId+". "+"A correction DM was attempted."+await evidenceSuffix(interaction.guild,caseId,evidence));
       return;
@@ -455,7 +456,7 @@ export const banCommand: BotCommand = {
       "note",
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason:reason,outcome:"succeeded",appealable,linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"ban",reason:reason,outcome:"succeeded",appealable,linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -524,7 +525,7 @@ export const unbanCommand: BotCommand = {
       "note",
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:userId,action:"unban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:userId,targetUsername:user?.username??ban.user.username,action:"unban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered});
     await sendLog(
       interaction.guild,
       "moderation",
@@ -597,14 +598,14 @@ export const softbanCommand: BotCommand = {
     try {
       await interaction.guild.members.ban(user.id,{reason:`Softban: ${reason}`,deleteMessageSeconds:days*86_400});
     } catch(error) {
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason,outcome:"failed"},caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"softban",reason,outcome:"failed"},caseId);
       await interaction.editReply(`Softban failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
     }
 
     try {
       await interaction.guild.members.unban(user.id, `Softban completed: ${reason}`);
     } catch (error) {
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason+" (unban failed; member still banned)",outcome:"failed",incident:interaction.options.getString("incident")??undefined},caseId);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"softban",reason:reason+" (unban failed; member still banned)",outcome:"failed",incident:interaction.options.getString("incident")??undefined},caseId);
       await sendLog(
         interaction.guild,
         "moderation",
@@ -638,7 +639,7 @@ export const softbanCommand: BotCommand = {
       "note",
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"softban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -685,7 +686,7 @@ export const dmCommand: BotCommand = {
       `**Message from ${interaction.guild.name} Staff**\n${message}`,
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"dm",reason:message,outcome:delivered?"succeeded":"failed",dmDelivered:delivered});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"dm",reason:message,outcome:delivered?"succeeded":"failed",dmDelivered:delivered});
     await sendLog(
       interaction.guild,
       "moderation",
