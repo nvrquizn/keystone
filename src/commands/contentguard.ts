@@ -8,11 +8,14 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import type { Client, Message } from "discord.js";
+import { countMedia, gifUrl, isExempt, MediaWindow, mediaKinds, type MediaKind, type GuardRule, type Exemptions, type Rate } from "../features/contentguard-core.js";
 import type { BotCommand } from "../lib/command.js";
 
 type GuildGuard = {
   gifs: Record<string, string>;
   textwalls: Record<string, number>;
+  exemptions?: Exemptions;
+  rates?: Record<string, Partial<Record<MediaKind, Rate>>>;
 };
 type GuardStore = { guilds: Record<string, GuildGuard> };
 
@@ -47,6 +50,8 @@ function settings(guildId: string): GuildGuard {
   return {
     gifs: data?.gifs ?? {},
     textwalls: data?.textwalls ?? {},
+    exemptions: data?.exemptions ?? {},
+    rates: data?.rates ?? {},
   };
 }
 
@@ -62,6 +67,8 @@ function modify(
 
   current.gifs ??= {};
   current.textwalls ??= {};
+  current.exemptions ??= {};
+  current.rates ??= {};
 
   update(current);
   next.guilds[guildId] = current;
@@ -86,10 +93,20 @@ const channelOption = (o: any) => o
   )
   .setRequired(true);
 
+const rules: GuardRule[] = ["heading", "text", "gif-role", "blocked-term", "spam", ...mediaKinds.map(k => `rate-${k}` as GuardRule)];
+const ruleOption = (o: any) => o.setName("rule").setDescription("Restriction to exempt").setRequired(true)
+  .addChoices(...rules.map(rule => ({name: rule, value: rule})));
+const kindOption = (o: any) => o.setName("media").setDescription("Media type").setRequired(true)
+  .addChoices(...mediaKinds.map(kind => ({name: kind, value: kind})));
+
+export function contentGuardExempt(guildId: string, rule: GuardRule, channel: string, parent: string, roles: readonly string[]): boolean {
+  return isExempt(settings(guildId).exemptions ?? {}, rule, channel, parent, roles);
+}
+
 export const contentGuardCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName("contentguard")
-    .setDescription("Configure GIF and text-wall filtering per channel.")
+    .setDescription("Configure content filters, exemptions and channel media limits.")
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
 
     .addSubcommand(s => s
@@ -121,6 +138,18 @@ export const contentGuardCommand: BotCommand = {
       .setDescription("Disable text-wall filtering in a channel")
       .addChannelOption(channelOption))
 
+    .addSubcommand(s => s.setName("exempt-role").setDescription("Add or remove a role exemption for one restriction")
+      .addStringOption(ruleOption).addRoleOption(o => o.setName("role").setDescription("Role to exempt").setRequired(true))
+      .addBooleanOption(o => o.setName("enabled").setDescription("True to exempt; false to remove exemption").setRequired(true)))
+    .addSubcommand(s => s.setName("exempt-channel").setDescription("Add or remove a channel exemption for one restriction")
+      .addStringOption(ruleOption).addChannelOption(channelOption)
+      .addBooleanOption(o => o.setName("enabled").setDescription("True to exempt; false to remove exemption").setRequired(true)))
+    .addSubcommand(s => s.setName("rate-set").setDescription("Set a shared channel-wide media rate limit")
+      .addChannelOption(channelOption).addStringOption(kindOption)
+      .addIntegerOption(o => o.setName("count").setDescription("Maximum items in the rolling window").setRequired(true).setMinValue(1).setMaxValue(100))
+      .addIntegerOption(o => o.setName("seconds").setDescription("Rolling window in seconds").setRequired(true).setMinValue(1).setMaxValue(300)))
+    .addSubcommand(s => s.setName("rate-remove").setDescription("Remove a media rate limit")
+      .addChannelOption(channelOption).addStringOption(kindOption))
     .addSubcommand(s => s
       .setName("status")
       .setDescription("Show all configured filters")),
@@ -151,10 +180,12 @@ export const contentGuardCommand: BotCommand = {
         .map(([id, n]) => `<#${id}>: ${n} words`)
         .join("\n") || "None";
 
+      const rates = Object.entries(cfg.rates ?? {}).flatMap(([id, values]) => Object.entries(values).map(([kind, rate]) => `<#${id}>: ${kind} — ${rate.count}/${rate.seconds}s`)).join("\n") || "None";
+      const exemptions = Object.entries(cfg.exemptions ?? {}).map(([rule, e]) => `${rule}: ${e.roles.map(id => `<@&${id}>`).concat(e.channels.map(id => `<#${id}>`)).join(", ") || "None"}`).join("\n") || "None";
       await interaction.reply({
         content: (
           `**GIF restrictions**\n${gifs}\n\n` +
-          `**Text-wall restrictions**\n${texts}`
+          `**Text-wall restrictions**\n${texts}\n\n**Media limits**\n${rates}\n\n**Exemptions**\n${exemptions}`
         ).slice(0, 1900),
         allowedMentions: { parse: [] },
         ephemeral: true,
@@ -162,10 +193,34 @@ export const contentGuardCommand: BotCommand = {
       return;
     }
 
+    if (sub === "exempt-role" || sub === "exempt-channel") {
+      const rule = interaction.options.getString("rule", true) as GuardRule;
+      const role = sub === "exempt-role";
+      const id = role ? interaction.options.getRole("role", true).id : interaction.options.getChannel("channel", true).id;
+      const enabled = interaction.options.getBoolean("enabled", true);
+      if (role && id === interaction.guildId) {
+        await interaction.reply({content:"Use a specific role, not @everyone.",ephemeral:true}); return;
+      }
+      modify(interaction.guildId, cfg => {
+        const e = (cfg.exemptions![rule] ??= {roles:[],channels:[]});
+        const key = role ? "roles" : "channels";
+        e[key] = enabled ? [...new Set([...e[key], id])] : e[key].filter(x => x !== id);
+      });
+      await interaction.reply({content:`${rule} exemption ${enabled ? "added" : "removed"} for ${role ? `<@&${id}>` : `<#${id}>`}.`,allowedMentions:{parse:[]},ephemeral:true}); return;
+    }
     const channel = interaction.options.getChannel(
       "channel", true
     );
 
+    if (sub === "rate-set" || sub === "rate-remove") {
+      const kind = interaction.options.getString("media", true) as MediaKind;
+      modify(interaction.guildId, cfg => {
+        const rates = (cfg.rates![channel.id] ??= {});
+        if (sub === "rate-remove") delete rates[kind];
+        else rates[kind] = {count:interaction.options.getInteger("count",true),seconds:interaction.options.getInteger("seconds",true)};
+      });
+      await interaction.reply({content:`${kind} rate limit ${sub === "rate-set" ? "configured" : "removed"} in <#${channel.id}>.`,allowedMentions:{parse:[]},ephemeral:true}); return;
+    }
     if (sub === "gif-set") {
       const role = interaction.options.getRole("role", true);
 
@@ -233,22 +288,10 @@ export const contentGuardCommand: BotCommand = {
   },
 };
 
-const gifUrl =
-  /https?:\/\/(?:[\w-]+\.)*(?:tenor\.com\/(?:view|search)\/|giphy\.com\/(?:gifs|media|embed)\/|klipy\.com\/gifs\/)|https?:\/\/[^\s<>]+\.gif(?=[?#\s<>]|$)/i;
-
-function containsGif(message: Message): boolean {
-  if (gifUrl.test(message.content)) return true;
-
-  if (message.attachments.some(a =>
-    a.contentType === "image/gif" ||
-    /\.gif(?:$|[?#])/i.test(a.name || a.url)
-  )) return true;
-
-  return message.embeds.some(e =>
-    e.data.type === "gifv" ||
-    [e.url, e.image?.url, e.thumbnail?.url, e.video?.url]
-      .some(u => u ? gifUrl.test(u) : false)
-  );
+function media(message: Message) {
+  const gifEmbeds = message.embeds.filter(e => e.data.type === "gifv" ||
+    [e.url,e.image?.url,e.thumbnail?.url,e.video?.url].some(u => !!u && gifUrl.test(u))).length;
+  return countMedia(message.content, message.attachments.values(), message.stickers.size, gifEmbeds);
 }
 
 function cleanName(name: string): string {
@@ -324,11 +367,12 @@ async function notifyBigFont(message: Message<true>): Promise<void> {
       },
     });
 
+    setTimeout(() => void notice.delete().catch(() => undefined), 15_000).unref();
     const timer = setTimeout(async () => {
       try {
         const latest = await message.fetch();
 
-        if (!containsBigFontHeading(latest.content)) {
+        if (!containsBigFontHeading(latest.content) || await headingExempt(latest)) {
           await notice.delete().catch(() => undefined);
           return;
         }
@@ -349,101 +393,66 @@ async function notifyBigFont(message: Message<true>): Promise<void> {
   }
 }
 
+const limits = new MediaWindow();
+const parentOf = (message: Message<true>) => "parentId" in message.channel ? message.channel.parentId ?? "" : "";
+async function headingExempt(message: Message<true>): Promise<boolean> {
+  const member = message.member ?? await message.guild.members.fetch(message.author.id).catch(() => null);
+  return !member || member.permissions.has(PermissionFlagsBits.ManageMessages) ||
+    message.channel.type === ChannelType.GuildAnnouncement ||
+    contentGuardExempt(message.guildId, "heading", message.channelId, parentOf(message), [...member.roles.cache.keys()]);
+}
+
+async function inspect(message: Message<true>, previous?: Message): Promise<void> {
+  if (message.author.bot || message.webhookId) return;
+  const cfg = settings(message.guildId), parent = parentOf(message);
+  const member = message.member ?? await message.guild.members.fetch(message.author.id).catch(() => null);
+  if (!member || member.permissions.has(PermissionFlagsBits.ManageMessages)) return;
+  const roles = [...member.roles.cache.keys()];
+  const exempt = (rule: GuardRule) => isExempt(cfg.exemptions ?? {}, rule, message.channelId, parent, roles);
+  const wordLimit = cfg.textwalls[message.channelId] ?? cfg.textwalls[parent];
+  const requiredRole = cfg.gifs[message.channelId] ?? cfg.gifs[parent];
+  const words = message.content.trim().match(/\S+/gu)?.length ?? 0;
+  if (wordLimit !== undefined && words > wordLimit && !exempt("text")) {
+    await removeAndNotify(message, `please don't send text walls. Your message exceeded the **${wordLimit}-word limit** for this channel.`); return;
+  }
+  const counts = media(message);
+  if (requiredRole && counts.gif && !exempt("gif-role")) {
+    const role = message.guild.roles.cache.get(requiredRole);
+    if (role && member.roles.highest.comparePositionTo(role) < 0) {
+      await removeAndNotify(message, `your GIF was removed because you don't meet the required level (**${cleanName(role.name)}**).`); return;
+    }
+  }
+  const old = previous ? media(previous) : undefined;
+  const now = Date.now();
+  const accepted: {key:string;count:number}[] = [];
+  for (const kind of mediaKinds) {
+    const rate = cfg.rates?.[message.channelId]?.[kind] ?? cfg.rates?.[parent]?.[kind];
+    const count = Math.max(0, counts[kind] - (old?.[kind] ?? 0));
+    if (!rate || !count || exempt(`rate-${kind}`)) continue;
+    const key = `${message.guildId}:${message.channelId}:${kind}`;
+    if (!limits.check(key,count,rate,now)) {
+      await removeAndNotify(message, `the channel's ${kind} limit (${rate.count} per ${rate.seconds}s) has been reached. Please try again shortly.`); return;
+    }
+    accepted.push({key,count});
+  }
+  for (const item of accepted) limits.add(item.key,item.count,now);
+  if (containsBigFontHeading(message.content) && !exempt("heading") && message.channel.type !== ChannelType.GuildAnnouncement) {
+    await notifyBigFont(message); return;
+  }
+
+}
+
 export function registerContentGuard(client: Client): void {
+  setInterval(() => limits.clearExpired(Date.now()),60_000).unref();
   client.on(Events.MessageCreate, async message => {
-    try {
-      if (!message.inGuild() ||
-          message.author.bot ||
-          message.webhookId) return;
-
-      const cfg = settings(message.guildId);
-
-      const parent =
-        "parentId" in message.channel &&
-        typeof message.channel.parentId === "string"
-          ? message.channel.parentId
-          : "";
-
-      const wordLimit =
-        cfg.textwalls[message.channelId] ??
-        cfg.textwalls[parent];
-
-      const requiredRole =
-        cfg.gifs[message.channelId] ??
-        cfg.gifs[parent];
-
-      const bigFont = containsBigFontHeading(message.content);
-      if (wordLimit === undefined && !requiredRole && !bigFont) return;
-
-      const member = message.member ??
-        await message.guild.members.fetch(message.author.id)
-          .catch(() => null);
-
-      if (!member ||
-          member.permissions.has(PermissionFlagsBits.ManageMessages)) {
-        return;
-      }
-
-      const words =
-        message.content.trim().match(/\S+/gu)?.length ?? 0;
-
-      if (wordLimit !== undefined && words > wordLimit) {
-        await removeAndNotify(
-          message,
-          `please don't send text walls. Your message exceeded ` +
-          `the **${wordLimit}-word limit** for this channel.`
-        );
-        return;
-      }
-
-      if (requiredRole && containsGif(message)) {
-        const role = message.guild.roles.cache.get(requiredRole);
-
-        if (role && member.roles.highest.position < role.position) {
-          await removeAndNotify(
-            message,
-            `your GIF was removed because you don't meet the ` +
-            `required level (**${cleanName(role.name)}**).`
-          );
-          return;
-        }
-      }
-
-      if (bigFont) {
-        await notifyBigFont(message);
-        return;
-      }
-
-    } catch (error) {
-      console.error("[contentguard] Message handler error:", error);
-    }
+    try { if (message.inGuild()) await inspect(message); }
+    catch (error) { console.error("[contentguard] Message handler error:",error); }
   });
-
-  client.on(Events.MessageUpdate, async (_before, updated) => {
+  client.on(Events.MessageUpdate, async (before, updated) => {
     try {
-      const message = updated.partial
-        ? await updated.fetch().catch(() => null)
-        : updated;
-
-      if (!message?.inGuild() ||
-          message.author.bot ||
-          message.webhookId) return;
-
-      if (!containsBigFontHeading(message.content)) return;
-
-      const member = message.member ??
-        await message.guild.members.fetch(message.author.id)
-          .catch(() => null);
-
-      if (!member ||
-          member.permissions.has(PermissionFlagsBits.ManageMessages)) {
-        return;
-      }
-
-      await notifyBigFont(message);
-    } catch (error) {
-      console.error("[contentguard] Message edit error:", error);
-    }
+      const message = updated.partial ? await updated.fetch().catch(() => null) : updated;
+      if (message?.inGuild() && !before.partial && (before.content !== message.content || before.attachments.size !== message.attachments.size || before.stickers.size !== message.stickers.size || media(before).gif !== media(message).gif)) await inspect(message,before);
+      else if (message?.inGuild() && before.partial && containsBigFontHeading(message.content) && !(await headingExempt(message))) await notifyBigFont(message);
+    } catch (error) { console.error("[contentguard] Message edit error:",error); }
   });
-
 }

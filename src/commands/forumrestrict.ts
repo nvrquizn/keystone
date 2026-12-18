@@ -48,7 +48,7 @@ export const forumRestrictCommand: BotCommand = {
     if (!i.inCachedGuild()) return;
     if (!(await requireStaff(i))) return;
     const sub = i.options.getSubcommand();
-    await i.deferReply({ flags: ephemeral });
+    await i.deferReply(sub==="add"||sub==="lift"?{}:{ flags: ephemeral });
 
     if (sub === "setup") {
       if (!i.memberPermissions?.has(P.Administrator)) {
@@ -130,7 +130,7 @@ export const forumRestrictCommand: BotCommand = {
             { name: "Forums", value: record.forums.map(f => "<#" + f.channelId + ">").join(", ") },
             { name: "DM delivered", value: sent ? "Yes" : "No" },
           ).setTimestamp());
-        await i.editReply("Restricted **" + user.tag + "** from posting and replying in both forums until " +
+        await i.editReply("Restricted **" + user.username + " ("+user.id+")** from posting and replying in both forums until " +
           when(record.expiresAt) + ". " + (sent ? "" : "Their DMs are closed."));
       } catch (error) {
         console.error("[forumrestrict] Apply failed:", error);
@@ -168,7 +168,7 @@ export const forumRestrictCommand: BotCommand = {
             { name: "Previous restriction", value: lifted.reason },
             { name: "DM delivered", value: sent ? "Yes" : "No" },
           ).setTimestamp());
-        await i.editReply("Lifted **" + user.tag + "**'s forum restriction. " +
+        await i.editReply("Lifted **" + user.username + " ("+user.id+")**'s forum restriction. " +
           (sent ? "" : "Their DMs are closed."));
       } catch (error) {
         console.error("[forumrestrict] Early lift failed:", error);

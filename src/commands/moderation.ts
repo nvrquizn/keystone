@@ -1,3 +1,5 @@
+import { archiveEvidence, deliverNotice, logEvidence } from "../features/case-evidence.js";
+import type { AttachmentBuilder, ChatInputCommandInteraction } from "discord.js";
 import { markedBanReason } from "../features/appeals.js";
 import { activePortalUrl } from "../features/appeal-portal.js";
 import {
@@ -30,30 +32,41 @@ function discordTimestamp(date: Date): string {
   return `<t:${Math.floor(date.getTime() / 1000)}:F>`;
 }
 
-async function sendStaffDM(
-  user: { send: (content: string) => Promise<unknown> },
-  content: string,
-): Promise<boolean> {
-  return user.send(content).then(() => true).catch(() => false);
+const sendStaffDM = deliverNotice;
+function targetLabel(user: {username:string;id:string}): string {
+  return `\`${user.username.replace(/\`/g,"")}\` (${user.id})`;
+}
+async function prepareEvidence(i:ChatInputCommandInteraction, caseId:string):Promise<AttachmentBuilder[] | null> {
+  try { return await archiveEvidence(i,caseId); }
+  catch (error) {
+    console.error("[case-evidence] archive failed",error instanceof Error?error.name:"error");
+    await i.editReply("No action taken: "+(error instanceof Error && /^(Evidence|Case evidence|Could not download)/.test(error.message)?error.message:"Evidence could not be archived. Check the file and try again."));
+    return null;
+  }
+}
+async function evidenceSuffix(guild:import("discord.js").Guild, caseId:string, files:AttachmentBuilder[]):Promise<string> {
+  if (!files.length) return "";
+  const logged=await logEvidence(guild,caseId,files).catch(()=>false);
+  return ` ${files.length} evidence attachment(s) archived.`+(logged?"":" Evidence could not be posted in the private moderation log; use /case evidence.");
 }
 
 // A portal URL is optional until the authenticated appeals service is deployed.
 function appealPortalUrl(): string | null { return activePortalUrl(); }
-async function sendBanNotice(user: import("discord.js").User, guildName:string, reason:string, appealable:boolean, caseId:string):Promise<boolean> {
+async function sendBanNotice(user: import("discord.js").User, guildName:string, reason:string, appealable:boolean, caseId:string, files:AttachmentBuilder[]=[]):Promise<boolean> {
   const portal=appealable?appealPortalUrl():null;
   const appealInstructions=appealable
     ? portal ? "\n\n**Submit an appeal:** "+portal+"\nKeep your case ID for reference."
       : "\n\nKeep this case ID for future appeal correspondence. The online appeals portal is not configured yet."
     : "\n\nThis ban is marked as non-appealable.";
   const content="**"+guildName+" — Ban Notice**\n\nA permanent server ban is being applied to your account.\n\n**Reason:** "+reason+"\n**Appealable:** "+(appealable?"Yes":"No")+"\n**Case ID:** `"+caseId+"`"+appealInstructions;
-  return user.send({content,allowedMentions:{parse:[]}}).then(()=>true).catch(()=>false);
+  return deliverNotice(user,content,files);
 }
 async function sendBanFailureCorrection(user:import("discord.js").User,guildName:string,caseId:string):Promise<void>{
   await user.send({content:"**"+guildName+" — Ban Notice Correction**\nThe ban associated with case `"+caseId+"` could not be completed. The previous notice does not confirm a successful ban.",allowedMentions:{parse:[]}}).catch(()=>undefined);
 }
 
 function dmResultSuffix(delivered: boolean): string {
-  return delivered ? "" : " I could not deliver the moderation DM to them.";
+  return delivered ? "" : " I could not confirm delivery of the complete moderation DM (including any evidence).";
 }
 
 export const warnCommand: BotCommand = {
@@ -79,7 +92,10 @@ export const warnCommand: BotCommand = {
           { name: "Never", value: "never" },
         ),
     )
-    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100))
+    .addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment (sent to member; redact sensitive information)"))
+    .addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional evidence attachment (sent to member)"))
+    .addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional evidence attachment (sent to member)")),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
     const guild = interaction.guild;
@@ -96,7 +112,7 @@ export const warnCommand: BotCommand = {
     if (finalStrike) {
       if (!member.bannable) { await interaction.reply({content:"This warning would trigger a ban, but Keystone cannot ban this member.",ephemeral:true}); return; }
       const confirmId="warning:confirm:"+interaction.id, cancelId="warning:cancel:"+interaction.id;
-      const message=await interaction.reply({content:`**Final strike:** ${user.tag} has ${before.length} active warnings. Issuing this warning will permanently ban them. Confirm?`,ephemeral:true,fetchReply:true,components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(confirmId).setLabel("Confirm warning & ban").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId(cancelId).setLabel("Cancel").setStyle(ButtonStyle.Secondary))]});
+      const message=await interaction.reply({content:`**Final strike:** ${targetLabel(user)} has ${before.length} active warnings. Issuing this warning will permanently ban them. Confirm?`,fetchReply:true,allowedMentions:{parse:[]},components:[new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(confirmId).setLabel("Confirm warning & ban").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId(cancelId).setLabel("Cancel").setStyle(ButtonStyle.Secondary))]});
       const click=await message.awaitMessageComponent({filter:b=>b.user.id===interaction.user.id&&(b.customId===confirmId||b.customId===cancelId),time:60_000}).catch(()=>null);
       if(!click||click.customId===cancelId){
         if(click)await click.deferUpdate();
@@ -110,10 +126,14 @@ export const warnCommand: BotCommand = {
       const current=activeWarnings(await getModNotes(guild.id,user.id));
       if(current.map(n=>n.id).sort().join(",")!==before.map(n=>n.id).sort().join(",")){await interaction.editReply({content:"Warning count changed. Run /warn again.",components:[]});return;}
       await interaction.editReply({content:"Processing confirmed warning…",components:[]});
-    } else await interaction.deferReply({ephemeral:true});
+    } else await interaction.deferReply();
+    const caseId=crypto.randomUUID();
+    const evidence=await prepareEvidence(interaction,caseId);
+    if (!evidence) return;
     const note=await addModNote(guild.id,user.id,interaction.user.id,reason+"\nExpires: "+(expiry?.toISOString()??"Never"),"warning");
-    const delivered=await sendStaffDM(user,`**You have received a warning in ${guild.name}.**\nReason: ${reason}\nExpires: ${expiry?discordTimestamp(expiry):"Never"}\nRecord ID: ${note.id}`);
-    await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"warning",reason,outcome:"succeeded",dmDelivered:delivered,linkedCase:note.id,incident:interaction.options.getString("incident")??undefined});
+    const delivered=await sendStaffDM(user,`**You have received a warning in ${guild.name}.**\nReason: ${reason}\nExpires: ${expiry?discordTimestamp(expiry):"Never"}\nRecord ID: ${note.id}
+Case ID: ${caseId}`,evidence);
+    await recordAction(guild.id,{actorId:interaction.user.id,targetId:user.id,action:"warning",reason,outcome:"succeeded",dmDelivered:delivered,linkedCase:note.id,incident:interaction.options.getString("incident")??undefined},caseId);
     let suffix="";
     if(finalStrike){
       const banReason="Three or more active warnings (final warning "+note.id+")";
@@ -133,7 +153,7 @@ export const warnCommand: BotCommand = {
     }else{
       try {await syncWarningRole(guild,user.id);}catch(e){console.error("[warning-role]",e);suffix=" Warning saved, but role synchronization failed.";}
     }
-    await interaction.editReply("Warning recorded for "+user.tag+". Record ID: "+note.id+"."+suffix+dmResultSuffix(delivered));
+    await interaction.editReply("Warning recorded for "+targetLabel(user)+". Record ID: "+note.id+". Case ID: "+caseId+". Active warnings: "+(before.length+1)+"."+suffix+dmResultSuffix(delivered)+await evidenceSuffix(guild,caseId,evidence));
     await sendLog(guild,"moderation",new EmbedBuilder().setTitle(finalStrike?"Final warning issued":"Member warned").setDescription((reason+"\nRecord: "+note.id+suffix).slice(0,4000)).addFields({name:"Member",value:user.tag+" ("+user.id+")"},{name:"Moderator",value:interaction.user.tag+" ("+interaction.user.id+")"},{name:"Expires",value:expiry?discordTimestamp(expiry):"Never"}).setTimestamp());
   },
 };
@@ -198,7 +218,7 @@ export const unwarnCommand: BotCommand = {
     );
 
     await interaction.reply({
-      content: `Warning **${recordId}** was marked as revoked for ${user.tag}.${dmResultSuffix(delivered)}`,
+      content: `Warning **${recordId}** was marked as revoked for ${targetLabel(user)}.${dmResultSuffix(delivered)}`,
     });
   },
 };
@@ -218,7 +238,10 @@ export const timeoutCommand: BotCommand = {
     .addStringOption(o =>
       o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(1000),
     )
-    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100))
+    .addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment (sent to member; redact sensitive information)"))
+    .addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional evidence attachment (sent to member)"))
+    .addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional evidence attachment (sent to member)")),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
@@ -243,17 +266,26 @@ export const timeoutCommand: BotCommand = {
     }
 
     const reason = interaction.options.getString("reason", true);
+    await interaction.deferReply();
+    const caseId=crypto.randomUUID();
+    const evidence=await prepareEvidence(interaction,caseId);
+    if (!evidence) return;
 
-    await member.timeout(duration, reason);
+    try { await member.timeout(duration, reason); }
+    catch(error) {
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason,outcome:"failed"},caseId);
+      await interaction.editReply(`Timeout failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
+    }
 
     const delivered = await sendStaffDM(
       user,
       `**You have been timed out in ${interaction.guild.name}.**\n` +
       `Duration: ${durationText}\n` +
-      `Reason: ${reason}`,
+      `Reason: ${reason}\nCase ID: ${caseId}`,
+      evidence,
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason:reason + ' | Duration: ' + durationText,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"timeout",reason:reason + ' | Duration: ' + durationText,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -270,8 +302,8 @@ export const timeoutCommand: BotCommand = {
         .setTimestamp(),
     );
 
-    await interaction.reply({
-      content: `${user.tag} was timed out.${dmResultSuffix(delivered)}`,
+    await interaction.editReply({
+      content: `${targetLabel(user)} was timed out. Case ID: ${caseId}.${dmResultSuffix(delivered)}${await evidenceSuffix(interaction.guild,caseId,evidence)}`,
     });
   },
 };
@@ -288,7 +320,10 @@ export const kickCommand: BotCommand = {
     .addStringOption(o =>
       o.setName("reason").setDescription("Reason").setRequired(true).setMaxLength(1000),
     )
-    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100))
+    .addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment (sent to member; redact sensitive information)"))
+    .addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional evidence attachment (sent to member)"))
+    .addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional evidence attachment (sent to member)")),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
@@ -303,18 +338,28 @@ export const kickCommand: BotCommand = {
     }
 
     const reason = interaction.options.getString("reason", true);
+    await interaction.deferReply();
+    const caseId=crypto.randomUUID();
+    const evidence=await prepareEvidence(interaction,caseId);
+    if (!evidence) return;
 
     // Send before the kick so Discord is more likely to permit the DM.
     const delivered = await sendStaffDM(
       user,
       `**You have been kicked from ${interaction.guild.name}.**\n` +
       `Reason: ${reason}\n` +
-      `You may rejoin unless staff has told you otherwise.`,
+      `You may rejoin unless staff has told you otherwise.\nCase ID: ${caseId}`,
+      evidence,
     );
 
-    await member.kick(reason);
+    try { await member.kick(reason); }
+    catch(error) {
+      await user.send({content:`Correction: the kick for case ${caseId} did not complete.`,allowedMentions:{parse:[]}}).catch(()=>undefined);
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason,outcome:"failed",dmDelivered:delivered},caseId);
+      await interaction.editReply(`Kick failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
+    }
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason:reason,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"kick",reason:reason,outcome:"succeeded",dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -330,8 +375,8 @@ export const kickCommand: BotCommand = {
         .setTimestamp(),
     );
 
-    await interaction.reply({
-      content: `${user.tag} was kicked.${dmResultSuffix(delivered)}`,
+    await interaction.editReply({
+      content: `${targetLabel(user)} was kicked. Case ID: ${caseId}.${dmResultSuffix(delivered)}${await evidenceSuffix(interaction.guild,caseId,evidence)}`,
     });
   },
 };
@@ -363,7 +408,10 @@ export const banCommand: BotCommand = {
         .setMinValue(0)
         .setMaxValue(7),
     )
-    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100))
+    .addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment (sent to member; redact sensitive information)"))
+    .addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional evidence attachment (sent to member)"))
+    .addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional evidence attachment (sent to member)")),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
@@ -384,16 +432,18 @@ export const banCommand: BotCommand = {
     }
 
     const caseId=crypto.randomUUID();
-    await interaction.deferReply({ephemeral:true});
+    await interaction.deferReply();
+    const evidence=await prepareEvidence(interaction,caseId);
+    if (!evidence) return;
     // Attempt delivery while the member still shares the server with Keystone.
-    const delivered=await sendBanNotice(user,interaction.guild.name,reason,appealable,caseId);
+    const delivered=await sendBanNotice(user,interaction.guild.name,reason,appealable,caseId,evidence);
     try {
       await interaction.guild.members.ban(user.id,{reason:markedBanReason(reason,caseId),deleteMessageSeconds:days*86_400});
     } catch(error) {
-      if(delivered) await sendBanFailureCorrection(user,interaction.guild.name,caseId);
+      await sendBanFailureCorrection(user,interaction.guild.name,caseId);
       await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"ban",reason,outcome:"failed",appealable,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
       console.error("[ban] Discord ban failed",error);
-      await interaction.editReply("Ban failed. Case ID: "+caseId+". "+(delivered?"A correction DM was attempted.":"The notice could not be delivered."));
+      await interaction.editReply("Ban failed for "+targetLabel(user)+". Case ID: "+caseId+". "+"A correction DM was attempted."+await evidenceSuffix(interaction.guild,caseId,evidence));
       return;
     }
 
@@ -425,7 +475,7 @@ export const banCommand: BotCommand = {
         .setTimestamp(),
     );
 
-    await interaction.editReply({content:`${user.tag} was banned. Case ID: ${caseId}.${dmResultSuffix(delivered)}`});
+    await interaction.editReply({content:`${targetLabel(user)} was banned. Case ID: ${caseId}.${dmResultSuffix(delivered)}${await evidenceSuffix(interaction.guild,caseId,evidence)}`});
   },
 };
 
@@ -492,7 +542,7 @@ export const unbanCommand: BotCommand = {
     );
 
     await interaction.reply({
-      content: `${ban.user.tag} was unbanned.${dmResultSuffix(delivered)}`,
+      content: `${targetLabel(ban.user)} was unbanned.${dmResultSuffix(delivered)}`,
     });
   },
 };
@@ -515,7 +565,10 @@ export const softbanCommand: BotCommand = {
         .setMinValue(0)
         .setMaxValue(7),
     )
-    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100)),
+    .addStringOption(o=>o.setName("incident").setDescription("Message or incident ID for duplicate prevention").setMaxLength(100))
+    .addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment (sent to member; redact sensitive information)"))
+    .addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional evidence attachment (sent to member)"))
+    .addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional evidence attachment (sent to member)")),
   async execute(interaction) {
     if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
 
@@ -534,18 +587,24 @@ export const softbanCommand: BotCommand = {
       });
     }
 
+    await interaction.deferReply();
+    const caseId=crypto.randomUUID();
+    const evidence=await prepareEvidence(interaction,caseId);
+    if (!evidence) return;
     // Open the DM channel before the temporary ban to maximize delivery odds.
     const dmChannel = await user.createDM().catch(() => null);
 
-    await interaction.guild.members.ban(user.id, {
-      reason: `Softban: ${reason}`,
-      deleteMessageSeconds: days * 86_400,
-    });
+    try {
+      await interaction.guild.members.ban(user.id,{reason:`Softban: ${reason}`,deleteMessageSeconds:days*86_400});
+    } catch(error) {
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason,outcome:"failed"},caseId);
+      await interaction.editReply(`Softban failed for ${targetLabel(user)}. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`); return;
+    }
 
     try {
       await interaction.guild.members.unban(user.id, `Softban completed: ${reason}`);
     } catch (error) {
-      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason+" (unban failed; member still banned)",outcome:"failed",incident:interaction.options.getString("incident")??undefined});
+      await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason+" (unban failed; member still banned)",outcome:"failed",incident:interaction.options.getString("incident")??undefined},caseId);
       await sendLog(
         interaction.guild,
         "moderation",
@@ -561,18 +620,14 @@ export const softbanCommand: BotCommand = {
           .setTimestamp(),
       );
 
-      return void await interaction.reply({
-        content: `The ban succeeded, but the automatic unban failed. **${user.tag} is still banned and must be unbanned manually.**`,
-        ephemeral: true,
-      });
+      return void await interaction.editReply({content: `The ban succeeded, but automatic unban failed. ${targetLabel(user)} is still banned. Case ID: ${caseId}.${await evidenceSuffix(interaction.guild,caseId,evidence)}`});
     }
 
     const delivered = dmChannel
-      ? await dmChannel.send(
+      ? await deliverNotice(dmChannel,
           `**You were softbanned from ${interaction.guild.name}.**\n` +
           `Reason: ${reason}\n` +
-          `Your ban was immediately removed. You may rejoin the server.`,
-        ).then(() => true).catch(() => false)
+          `Your ban was immediately removed. You may rejoin the server.\nCase ID: ${caseId}`, evidence)
       : false;
 
     const note = await addModNote(
@@ -583,7 +638,7 @@ export const softbanCommand: BotCommand = {
       "note",
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined});
+    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,action:"softban",reason:reason,outcome:"succeeded",linkedCase:note.id,dmDelivered:delivered,incident:interaction.options.getString("incident")??undefined},caseId);
     await sendLog(
       interaction.guild,
       "moderation",
@@ -601,8 +656,8 @@ export const softbanCommand: BotCommand = {
         .setTimestamp(),
     );
 
-    await interaction.reply({
-      content: `${user.tag} was softbanned and immediately unbanned.${dmResultSuffix(delivered)}`,
+    await interaction.editReply({
+      content: `${targetLabel(user)} was softbanned and immediately unbanned. Case ID: ${caseId}.${dmResultSuffix(delivered)}${await evidenceSuffix(interaction.guild,caseId,evidence)}`,
     });
   },
 };
@@ -648,11 +703,11 @@ export const dmCommand: BotCommand = {
 
     if (delivered) {
       await interaction.reply({
-        content: `Message sent to ${user.tag}.`,
+        content: `Message sent to ${targetLabel(user)}.`,
       });
     } else {
       await interaction.reply({
-        content: `I could not DM ${user.tag}. They may have DMs disabled.`,
+        content: `I could not DM ${targetLabel(user)}. They may have DMs disabled.`,
         ephemeral: true,
       });
     }
@@ -719,7 +774,7 @@ export const purgeCommand: BotCommand = {
     );
 
     await interaction.editReply(
-      `Deleted **${deleted.size}** message(s)${user ? ` from ${user.tag}` : ""}.` +
+      `Deleted **${deleted.size}** message(s)${user ? ` from ${targetLabel(user)}` : ""}.` +
       (deleted.size < amount
         ? " Some requested messages may have been too old for Discord bulk deletion or outside the 100 most recent messages."
         : ""),

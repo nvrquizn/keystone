@@ -1,7 +1,14 @@
+import { contentGuardExempt } from "../commands/contentguard.js";
 import { recordAction } from "./moderation-workflow.js";
 import { EmbedBuilder, PermissionFlagsBits, type Client, type Message } from "discord.js";
 import { getGuildSettings } from "../storage/settings.js";
 import { sendLog } from "../lib/logging.js";
+
+async function notice(message: Message, reason: string): Promise<void> {
+  if (!message.channel.isSendable()) return;
+  const reply = await message.channel.send({content:`<@${message.author.id}> ${reason}`,allowedMentions:{users:[message.author.id],parse:[]}}).catch(()=>null);
+  if (reply) setTimeout(()=>void reply.delete().catch(()=>undefined),15_000).unref();
+}
 
 const activity = new Map<string, number[]>();
 
@@ -12,9 +19,11 @@ export function registerAutomod(client: Client): void {
     const settings = await getGuildSettings(message.guild.id);
     if (!settings.automod.enabled) return;
 
+    const parent = "parentId" in message.channel ? message.channel.parentId ?? "" : "";
+    const roles = [...message.member.roles.cache.keys()];
     const content = message.content.toLowerCase();
     const matched = settings.automod.blockedTerms.find(term => term && content.includes(term));
-    if (matched) {
+    if (matched && !contentGuardExempt(message.guild.id,"blocked-term",message.channelId,parent,roles)) {
       const deleted=await message.delete().then(()=>true).catch(()=>false);
       await recordAction(message.guild.id,{actorId:client.user!.id,targetId:message.author.id,action:"automod.blocked-term",reason:"Blocked term rule matched in channel "+message.channelId,outcome:deleted?"succeeded":"failed",incident:message.id});
       await sendLog(message.guild, "moderation", new EmbedBuilder().setColor(0xe86767).setTitle("Automod: blocked term").addFields(
@@ -22,9 +31,11 @@ export function registerAutomod(client: Client): void {
         { name: "Channel", value: `<#${message.channelId}>` },
         { name: "Matched rule", value: matched }
       ).setTimestamp());
+      if (deleted) await notice(message,"your message was removed for violating a blocked-term rule.");
       return;
     }
 
+    if (contentGuardExempt(message.guild.id,"spam",message.channelId,parent,roles)) return;
     const key = `${message.guild.id}:${message.author.id}`;
     const now = Date.now();
     const windowMs = settings.automod.spamWindowSeconds * 1000;
@@ -39,6 +50,7 @@ export function registerAutomod(client: Client): void {
         { name: "Channel", value: `<#${message.channelId}>` },
         { name: "Rate", value: `${times.length} messages in ${settings.automod.spamWindowSeconds}s` }
       ).setTimestamp());
+      if (deleted) await notice(message,"please slow down. You have exceeded the message rate limit.");
     }
   });
 }

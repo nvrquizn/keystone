@@ -1,3 +1,4 @@
+import { archiveEvidence, listEvidence, evidenceFile, logEvidence } from "../features/case-evidence.js";
 import { AttachmentBuilder, PermissionFlagsBits as P, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
 import { changePolicy, getPolicy, hasScope, memberHasScope, requireOwner, requireStaff, type Scope } from "../lib/permissions.js";
@@ -135,12 +136,33 @@ export const historyCommand:BotCommand={
 };
 export const caseCommand:BotCommand={
  data:new SlashCommandBuilder().setName("case").setDescription("Inspect a recorded moderation case").setDMPermission(false)
- .addSubcommand(s=>s.setName("view").setDescription("View case details").addStringOption(o=>o.setName("id").setDescription("Case ID").setRequired(true))),
+ .addSubcommand(s=>s.setName("view").setDescription("View case details").addStringOption(o=>o.setName("id").setDescription("Case ID").setRequired(true)))
+ .addSubcommand(s=>s.setName("evidence").setDescription("Retrieve one archived evidence attachment privately").addStringOption(o=>o.setName("id").setDescription("Case ID or warning record ID").setRequired(true)).addIntegerOption(o=>o.setName("index").setDescription("Evidence number shown by case view").setMinValue(1).setRequired(true)))
+ .addSubcommand(s=>s.setName("evidence-add").setDescription("Archive additional staff-only evidence for an existing case").addStringOption(o=>o.setName("id").setDescription("Case ID or warning record ID").setRequired(true)).addAttachmentOption(o=>o.setName("evidence").setDescription("Evidence attachment").setRequired(true)).addAttachmentOption(o=>o.setName("evidence-2").setDescription("Additional attachment")).addAttachmentOption(o=>o.setName("evidence-3").setDescription("Additional attachment"))),
  async execute(i){
    if(!i.inCachedGuild()||!(await requireStaff(i)))return;
    const id=i.options.getString("id",true), record=(await getAudit(i.guild.id)).find(a=>a.id===id||a.linkedCase===id);
    if(!record?.targetId||!/^(warn|warning|unwarn|timeout|kick|ban|unban|softban|dm|note|forumrestrict)/.test(record.action)){await i.reply({...quiet,content:"No matching moderation case. Legacy notes can be viewed with /history."});return;}
-   await showFile(i,"**Moderation case**",line(record),"case.txt");
+   const sub=i.options.getSubcommand();
+   if (sub==="evidence-add") {
+     await i.deferReply({ephemeral:true});
+     try {
+       const files=await archiveEvidence(i,record.id);
+       const logged=await logEvidence(i.guild,record.id,files);
+       await recordAction(i.guild.id,{actorId:i.user.id,targetId:record.targetId,action:"case.evidence-add",reason:`Archived ${files.length} attachment(s)`,outcome:"succeeded",linkedCase:record.id});
+       await i.editReply(`Archived ${files.length} attachment(s) for case ${record.id}.`+(logged?"":" Private log delivery unavailable; use /case evidence."));
+     } catch(error) { console.error("[case-evidence] add failed",error instanceof Error?error.name:"error"); await i.editReply("Evidence could not be added. Check the files, case limit and bot storage."); }
+     return;
+   }
+   const evidence=await listEvidence(i.guild.id,record.id);
+   if (sub==="evidence") {
+     const entry=evidence[i.options.getInteger("index",true)-1];
+     if (!entry) { await i.reply({...quiet,content:"No evidence at that index. Use /case view."}); return; }
+     await i.reply({...quiet,content:`Evidence for case ${record.id}.`,files:[evidenceFile(i.guild.id,record.id,entry)]});
+     return;
+   }
+   const details=evidence.length?"\n\nEvidence (use /case evidence):\n"+evidence.map((e,n)=>`${n+1}. ${e.name} — ${e.size} bytes | added by ${e.actorId}`).join("\n"):"\nNo archived evidence.";
+   await showFile(i,"**Moderation case**",line(record)+details,"case.txt");
  }
 };
 export const auditCommand:BotCommand={

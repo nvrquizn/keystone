@@ -615,8 +615,8 @@ export function registerTicketInteractions(client: Client): void {
     const staff = await ticketAuthorized(actor, settings, "tickets.manage");
 
     if (interaction.customId === TICKET_OWNER_ONLY_ID) {
-      if (interaction.user.id !== ownerId || isClosed(channel) || isOwnerOnly(channel) || ticketLocks.has(channel.id) || await hasTicketArchive(channel)) {
-        return void await interaction.reply({content:"Only the ticket creator can enable Owner Only mode on an open, unarchived ticket.",ephemeral:true});
+      if (!(await memberHasScope(actor,"moderation.all")) || isClosed(channel) || isOwnerOnly(channel) || ticketLocks.has(channel.id) || await hasTicketArchive(channel)) {
+        return void await interaction.reply({content:"Only authorized moderators can enable Owner Only mode on an open, unarchived ticket.",ephemeral:true});
       }
       const token=crypto.randomUUID();
       pendingPrivacy.set(token,{channelId:channel.id,userId:interaction.user.id,expires:Date.now()+60_000});
@@ -643,7 +643,8 @@ export function registerTicketInteractions(client: Client): void {
         await interaction.update({content:"Updating ticket privacy…",embeds:[],components:[]});
         await channel.fetch(true);
         const currentOwner=ticketOwnerId(channel), currentNumber=Number(ticketNumber(channel));
-        if(!currentOwner||currentOwner!==interaction.user.id||!Number.isSafeInteger(currentNumber)||currentNumber<1||isClosed(channel)||isOwnerOnly(channel)||await hasTicketArchive(channel)) throw new Error("Ticket is not eligible for privacy change.");
+        const freshActor=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
+        if(!currentOwner||!(await memberHasScope(freshActor,"moderation.all"))||!Number.isSafeInteger(currentNumber)||currentNumber<1||isClosed(channel)||isOwnerOnly(channel)||await hasTicketArchive(channel)) throw new Error("Ticket is not eligible for privacy change.");
         // Mark private first to keep all subsequent transcripts out of ordinary staff archives.
         await channel.setTopic(buildTopic(currentOwner,currentNumber,false,true));
         for(const overwrite of channel.permissionOverwrites.cache.values()){
@@ -658,7 +659,8 @@ export function registerTicketInteractions(client: Client): void {
           if(message.author.id===bot.id&&message.components.some(row=>"components" in row&&row.components.some(component=>"customId" in component&&component.customId===TICKET_OWNER_ONLY_ID)))await message.edit({components:openControls(true)}).catch(()=>undefined);
         }
         await channel.send({embeds:[new EmbedBuilder().setColor(0x8297ab).setDescription("Owner Only mode enabled. Access is restricted to the ticket creator and server owner (Discord administrators retain platform-level access; authorized administrators can manage closure and deletion; transcripts go only to the server owner).")],allowedMentions:{parse:[]}});
-        await interaction.editReply("Owner Only mode enabled.");
+        await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:currentOwner,action:"ticket.owner-only",reason:"Owner Only enabled for ticket #"+currentNumber,outcome:"succeeded",incident:channel.id});
+        await interaction.editReply("Owner Only mode enabled.").catch(()=>undefined);
       } catch(error) {
         console.error("[tickets] privacy change failed",error);
         await interaction.editReply("Privacy change failed or is incomplete. Contact the server owner.").catch(()=>undefined);
