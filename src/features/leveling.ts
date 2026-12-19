@@ -14,6 +14,7 @@ import {
 import { DEFAULT_LEVELS, type LevelsFile, type LevelRecord, type LevelTier } from "../storage/schema.js";
 import { updateJson } from "../storage/json-store.js";
 import { getGuildSettings } from "../storage/settings.js";
+import { activityXp } from "./leveling-core.js";
 
 const MESSAGE_WINDOW_MS = 60_000;
 const MESSAGE_WINDOW_XP_CAP = 45;
@@ -235,6 +236,8 @@ async function awardMessageXp(message: Message): Promise<void> {
   const settings = await getGuildSettings(message.guild.id);
   if (!settings.leveling.enabled || looksLikeSpam(message)) return;
 
+  const member = message.member ?? message.guild.members.cache.get(message.author.id)
+    ?? await message.guild.members.fetch(message.author.id).catch(() => null);
   const now = Date.now();
   const signature = normalizeMessage(message);
   let oldLevel = 0;
@@ -265,7 +268,7 @@ async function awardMessageXp(message: Message): Promise<void> {
     }
 
     const baseGain = messageXp(message, settings.leveling.xpMin, settings.leveling.xpMax);
-    awarded = Math.min(baseGain, remaining);
+    awarded = activityXp(baseGain, member?.premiumSinceTimestamp, remaining);
     if (awarded <= 0) {
       newLevel = oldLevel;
       return;
@@ -313,6 +316,8 @@ async function awardReactionXp(
   const settings = await getGuildSettings(message.guild.id);
   if (!settings.leveling.enabled) return;
 
+  const member = message.guild.members.cache.get(user.id)
+    ?? await message.guild.members.fetch(user.id).catch(() => null);
   const now = Date.now();
   let oldLevel = 0;
   let newLevel = 0;
@@ -337,7 +342,7 @@ async function awardReactionXp(
     record.lastReactionXpAt = now;
     record.reactedMessages ??= {};
     record.reactedMessages[message.id] = now;
-    addXpToRecord(record, REACTION_XP, now);
+    addXpToRecord(record, activityXp(REACTION_XP, member?.premiumSinceTimestamp), now);
     newLevel = record.level;
     awarded = true;
   });
@@ -371,7 +376,7 @@ function registerVoiceXp(client: Client): void {
           }
 
           voiceMinutes.set(key, 0);
-          const { oldLevel, newLevel } = await applyXp(guild, member.id, VOICE_XP);
+          const { oldLevel, newLevel } = await applyXp(guild, member.id, activityXp(VOICE_XP, member.premiumSinceTimestamp));
           if (newLevel > oldLevel) await handleLevelUp(guild, member.id, oldLevel, newLevel);
         }
 

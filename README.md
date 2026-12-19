@@ -8,7 +8,7 @@ A neutral, utility-first Discord bot for the FERAL community
 - Private staff notes: `/notes add|list|remove`
 - Basic custom automod: blocked terms + message-rate spam protection
 - Tickets: configurable category/staff role, panel button, close button, text transcript logging
-- Leveling: text XP, reaction XP, voice XP, configurable tier roles, `/level view`, `/level list`, and `/leaderboard`
+- Leveling: text XP, reaction XP, voice XP, 1.5× activity XP for active server boosters (rounded to whole XP; existing anti-farming rules and text XP cap still apply), configurable tier roles, `/level view`, `/level list`, and `/leaderboard`
 - Media gating: `/setup media` restricts attachments/embeds/external emoji/stickers until a configured level tier
 - Sticky messages: `/sticky set|remove|show`
 - Custom embeds: `/embed`
