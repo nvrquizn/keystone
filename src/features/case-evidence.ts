@@ -3,6 +3,7 @@ import path from "node:path";
 import { AttachmentBuilder, PermissionFlagsBits, type ChatInputCommandInteraction, type Guild, type User, type DMChannel } from "discord.js";
 import { config } from "../config.js";
 import { getGuildSettings } from "../storage/settings.js";
+import { downloadEvidence } from "./evidence-download.js";
 
 export const evidenceOptions = ["evidence", "evidence-2", "evidence-3"] as const;
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -48,28 +49,13 @@ export async function archiveEvidence(i: ChatInputCommandInteraction, caseId: st
     const result: AttachmentBuilder[] = [];
     let total=0;
     for (const attachment of incoming) {
-      const url = new URL(attachment.url);
-      // Slash-command uploads may use Discord's short-lived ephemeral attachment route.
-      const attachmentPath = url.pathname.startsWith("/attachments/") || url.pathname.startsWith("/ephemeral-attachments/");
-      if (url.protocol !== "https:" || url.port || url.username || url.password || !["cdn.discordapp.com","media.discordapp.net"].includes(url.hostname) || !attachmentPath) throw new Error("Evidence must be a Discord-uploaded attachment.");
-      const response = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(30_000)});
-      if (!response.ok || !response.body) throw new Error("Could not download evidence. Please upload it again.");
-      const reader=response.body.getReader(), chunks:Uint8Array[]=[];
-      let size=0;
-      try {
-        while (true) {
-          const {done,value}=await reader.read();
-          if (done) break;
-          size+=value.byteLength; total+=value.byteLength;
-          if (total>MAX_BYTES || size>attachment.size) throw new Error("Evidence download exceeds the allowed size.");
-          chunks.push(value);
-        }
-      } finally { await reader.cancel().catch(()=>undefined); }
-      if (size!==attachment.size) throw new Error("Evidence download was incomplete.");
+      const bytes = await downloadEvidence(attachment, MAX_BYTES - total);
+      const size = bytes.byteLength;
+      total += size;
       const entry = {id:crypto.randomUUID(), name:safeName(attachment.name), size, actorId:i.user.id, addedAt:Date.now()};
       const file=path.join(dir,entry.id+".bin"), manifest=path.join(dir,entry.id+".json");
       created.push(file,manifest);
-      await fs.writeFile(file,Buffer.concat(chunks),{mode:0o600,flag:"wx"});
+      await fs.writeFile(file,bytes,{mode:0o600,flag:"wx"});
       await fs.writeFile(manifest,JSON.stringify(entry),{mode:0o600,flag:"wx"});
       result.push(evidenceFile(guildId,caseId,entry));
     }
