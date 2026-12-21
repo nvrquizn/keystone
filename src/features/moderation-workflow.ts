@@ -1,9 +1,11 @@
+import { activeWarnings } from "./warning-summary-core.js";
+export { activeWarnings } from "./warning-summary-core.js";
 import { groupCase } from "./case-log-core.js";
 import { PermissionFlagsBits as P, type Client, type Guild, type Role } from "discord.js";
 import { getPolicy } from "../lib/permissions.js";
 import { getGuildSettings } from "../storage/settings.js";
 import { getModNotes } from "./modnotes.js";
-import { DEFAULT_MODNOTES, type ModNote, type ModNotesFile } from "../storage/schema.js";
+import { DEFAULT_MODNOTES, type ModNotesFile } from "../storage/schema.js";
 import { readJson, updateJson } from "../storage/json-store.js";
 
 export interface AuditEntry {
@@ -21,16 +23,6 @@ export async function recordAction(guildId: string, entry: Omit<AuditEntry, "id"
 }
 export async function getAudit(guildId: string): Promise<AuditEntry[]> {
   return (await readJson("staff-audit", empty)).guilds[guildId] ?? [];
-}
-export function activeWarnings(notes: ModNote[], now = Date.now()): ModNote[] {
-  const revoked = new Set(notes.filter(n => n.kind === "note").map(n => n.text.match(/^Revoked warning ([^\s.]+)\. Reason:/)?.[1]).filter(Boolean));
-  return notes.filter(n => {
-    if (n.kind !== "warning" || revoked.has(n.id)) return false;
-    const expiry = n.text.match(/\nExpires: ([^\n]+)$/)?.[1];
-    if (!expiry || expiry === "Never") return true;
-    const parsed = Date.parse(expiry);
-    return Number.isFinite(parsed) && parsed > now;
-  });
 }
 export async function roleIsSafe(guild: Guild, role: Role, warningRole = false): Promise<boolean> {
   if (role.id === guild.id || role.managed) return false;
@@ -86,3 +78,4 @@ export function registerWarningWorker(client: Client): void {
   client.once("clientReady", () => { void tick(); setInterval(()=>void tick(), 300_000).unref(); });
   client.on("guildMemberAdd", member => { void syncWarningRole(member.guild,member.id).catch(e=>console.error("[warning-role]",e)); });
 }
+

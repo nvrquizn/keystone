@@ -1,6 +1,7 @@
 import { queueLog } from "./consolidation.js";
-import { EmbedBuilder, Events, type Client, type Guild } from "discord.js";
+import { AuditLogEvent, EmbedBuilder, Events, type Client, type Guild } from "discord.js";
 import { sendLog } from "../lib/logging.js";
+import { deletedEntityActor } from "./deletion-attribution.js";
 
 const cache = new Map<string, Map<string, number>>();
 const pending = new Map<string,Promise<void>>();
@@ -29,14 +30,16 @@ export function registerInviteTracking(client: Client): void {
     void snapshot(guild);
   });
 
-  client.on(Events.InviteDelete, invite => {
+  client.on(Events.InviteDelete, async invite => {
     const guild = invite.guild ? client.guilds.cache.get(invite.guild.id) : undefined;
     if (!guild) return;
-    void sendLog(guild, "invites", new EmbedBuilder().setColor(0xe56b6f).setTitle("Invite deleted").addFields(
+    void snapshot(guild);
+    const actor = await deletedEntityActor(guild, AuditLogEvent.InviteDelete, invite.code);
+    await sendLog(guild, "invites", new EmbedBuilder().setColor(0xe56b6f).setTitle("Invite deleted").addFields(
       { name: "Code", value: invite.code, inline: true },
       { name: "Channel", value: invite.channelId ? `<#${invite.channelId}>` : "Unknown", inline: true },
+      { name: "Deleted by", value: actor },
     ).setTimestamp());
-    void snapshot(guild);
   });
 
   client.on(Events.GuildMemberAdd, member => {
@@ -59,3 +62,4 @@ export function registerInviteTracking(client: Client): void {
     pending.set(guildId,next);void next.finally(()=>{if(pending.get(guildId)===next)pending.delete(guildId);});
   });
 }
+

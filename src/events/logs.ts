@@ -1,6 +1,7 @@
 import { queueLog } from "./consolidation.js";
 import {
   AttachmentBuilder,
+  AuditLogEvent,
   EmbedBuilder,
   Events,
   type Client,
@@ -14,6 +15,7 @@ import {
   type User,
 } from "discord.js";
 import { sendLog } from "../lib/logging.js";
+import { deletedEntityActor, deletedMessageActor, deletedBulkActor } from "./deletion-attribution.js";
 import { getGuildSettings } from "../storage/settings.js";
 
 const NEUTRAL = 0x8297ab;
@@ -129,6 +131,7 @@ async function logMessageDelete(message: Message | PartialMessage): Promise<void
 
   const author = (message as any).author as User | undefined;
   if (author?.bot) return;
+  const deletedBy = deletedMessageActor(message.guild, message.channelId, author?.id, userLabel(author));
 
   const mentions = mentionSummary(message);
   const attachments = attachmentSummary(message);
@@ -183,6 +186,7 @@ async function logMessageDelete(message: Message | PartialMessage): Promise<void
   });
 
   if (!imageAttachments.length) {
+    embed.addFields({ name: "Deleted by", value: clip(await deletedBy) });
     await sendLog(message.guild, "messages", embed);
     return;
   }
@@ -226,6 +230,8 @@ async function logMessageDelete(message: Message | PartialMessage): Promise<void
       );
     }
   }
+
+  embed.addFields({ name: "Deleted by", value: clip(await deletedBy) });
 
   if (!preservedFiles.length) {
     await sendLog(message.guild, "messages", embed);
@@ -353,6 +359,7 @@ export function registerLogEvents(client: Client): void {
   client.on(Events.MessageBulkDelete, async (messages, channel) => {
     const guild = (channel as any).guild as Guild | undefined;
     if (!guild) return;
+    const actor = await deletedBulkActor(guild, channel.id, messages.size);
     const preview = messages.first(10).map(m => {
       const author = (m as any).author as User | undefined;
       return `${userLabel(author)}: ${clip((m as any).content || "[content unavailable]", 150)}`;
@@ -363,6 +370,7 @@ export function registerLogEvents(client: Client): void {
       .addFields(
         { name: "Channel", value: `<#${channel.id}>`, inline: true },
         { name: "Count", value: String(messages.size), inline: true },
+        { name: "Deleted by", value: clip(actor) },
         { name: "Preview", value: clip(preview || "No cached message content.") },
       )
       .setTimestamp());
@@ -409,11 +417,11 @@ export function registerLogEvents(client: Client): void {
 
   client.on(Events.ChannelDelete, async channel => {
     if (!("guild" in channel)) return;
-    const actor = await auditActor(channel.guild, channel.id);
+    const actor = await deletedEntityActor(channel.guild, AuditLogEvent.ChannelDelete, channel.id);
     const embed = new EmbedBuilder().setColor(RED).setTitle("Channel deleted")
       .addFields({ name: "Channel", value: `${channel.name} (${channel.id})` }, { name: "Type", value: String(channel.type) })
       .setTimestamp();
-    if (actor) embed.addFields({ name: "Deleted by", value: actor });
+    embed.addFields({ name: "Deleted by", value: clip(actor) });
     await sendLog(channel.guild, "channels", embed);
   });
 
@@ -453,9 +461,9 @@ export function registerLogEvents(client: Client): void {
   });
 
   client.on(Events.GuildRoleDelete, async role => {
-    const actor = await auditActor(role.guild, role.id);
+    const actor = await deletedEntityActor(role.guild, AuditLogEvent.RoleDelete, role.id);
     const embed = new EmbedBuilder().setColor(RED).setTitle("Role deleted").setDescription(`${role.name} (${role.id})`).setTimestamp();
-    if (actor) embed.addFields({ name: "Deleted by", value: actor });
+    embed.addFields({ name: "Deleted by", value: clip(actor) });
     await sendLog(role.guild, "roles", embed);
   });
 
@@ -521,14 +529,21 @@ export function registerLogEvents(client: Client): void {
   });
 
   client.on(Events.GuildEmojiCreate, emoji => void sendLog(emoji.guild, "server", new EmbedBuilder().setColor(GREEN).setTitle("Emoji created").setDescription(`${emoji} ${emoji.name ?? "Unnamed"} (${emoji.id})`).setTimestamp()));
-  client.on(Events.GuildEmojiDelete, emoji => void sendLog(emoji.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Emoji deleted").setDescription(`${emoji.name ?? "Unnamed"} (${emoji.id})`).setTimestamp()));
+  client.on(Events.GuildEmojiDelete, async emoji => {
+    const actor = await deletedEntityActor(emoji.guild, AuditLogEvent.EmojiDelete, emoji.id);
+    await sendLog(emoji.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Emoji deleted").setDescription(`${emoji.name ?? "Unnamed"} (${emoji.id})`).addFields({ name: "Deleted by", value: clip(actor) }).setTimestamp());
+  });
   client.on(Events.GuildEmojiUpdate, (oldEmoji, newEmoji) => {
     if (oldEmoji.name === newEmoji.name) return;
     void sendLog(newEmoji.guild, "server", new EmbedBuilder().setColor(NEUTRAL).setTitle("Emoji updated").setDescription(`${oldEmoji.name ?? "Unnamed"} → ${newEmoji.name ?? "Unnamed"} (${newEmoji.id})`).setTimestamp());
   });
 
   client.on(Events.GuildStickerCreate, sticker => { if (sticker.guild) void sendLog(sticker.guild, "server", new EmbedBuilder().setColor(GREEN).setTitle("Sticker created").setDescription(`${sticker.name} (${sticker.id})`).setTimestamp()); });
-  client.on(Events.GuildStickerDelete, sticker => { if (sticker.guild) void sendLog(sticker.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Sticker deleted").setDescription(`${sticker.name} (${sticker.id})`).setTimestamp()); });
+  client.on(Events.GuildStickerDelete, async sticker => {
+    if (!sticker.guild) return;
+    const actor = await deletedEntityActor(sticker.guild, AuditLogEvent.StickerDelete, sticker.id);
+    await sendLog(sticker.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Sticker deleted").setDescription(`${sticker.name} (${sticker.id})`).addFields({ name: "Deleted by", value: clip(actor) }).setTimestamp());
+  });
   client.on(Events.GuildStickerUpdate, (oldSticker, newSticker) => {
     if (!newSticker.guild) return;
     const changes: string[] = [];
@@ -543,7 +558,14 @@ export function registerLogEvents(client: Client): void {
     if (!newlyCreated) return;
     void sendLog(thread.guild, "channels", new EmbedBuilder().setColor(GREEN).setTitle("Thread created").setDescription(`${thread} (${thread.id})`).setTimestamp());
   });
-  client.on(Events.ThreadDelete, thread => void sendLog(thread.guild, "channels", new EmbedBuilder().setColor(RED).setTitle("Thread deleted").setDescription(`${thread.name} (${thread.id})`).setTimestamp()));
+  client.on(Events.ThreadDelete, async thread => {
+    const actor = await deletedEntityActor(thread.guild, AuditLogEvent.ThreadDelete, thread.id);
+    const embed = new EmbedBuilder().setColor(RED).setTitle("Thread deleted").setDescription(`${thread.name} (${thread.id})`)
+      .addFields({ name: "Deleted by", value: clip(actor) })
+      .setTimestamp();
+    if (thread.ownerId) embed.addFields({ name: "Thread creator", value: `<@${thread.ownerId}> (${thread.ownerId})` });
+    await sendLog(thread.guild, "channels", embed);
+  });
   client.on(Events.ThreadUpdate, (oldThread, newThread) => {
     const changes: string[] = [];
     if (oldThread.name !== newThread.name) changes.push(`Name: ${oldThread.name} → ${newThread.name}`);
@@ -560,7 +582,11 @@ export function registerLogEvents(client: Client): void {
 
   // Scheduled events.
   client.on(Events.GuildScheduledEventCreate, event => void sendLog(event.guild!, "server", new EmbedBuilder().setColor(GREEN).setTitle("Scheduled event created").setDescription(`${event.name} (${event.id})`).setTimestamp()));
-  client.on(Events.GuildScheduledEventDelete, event => { if (event.guild) void sendLog(event.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Scheduled event deleted").setDescription(`${event.name} (${event.id})`).setTimestamp()); });
+  client.on(Events.GuildScheduledEventDelete, async event => {
+    if (!event.guild) return;
+    const actor = await deletedEntityActor(event.guild, AuditLogEvent.GuildScheduledEventDelete, event.id);
+    await sendLog(event.guild, "server", new EmbedBuilder().setColor(RED).setTitle("Scheduled event deleted").setDescription(`${event.name} (${event.id})`).addFields({ name: "Deleted by", value: clip(actor) }).setTimestamp());
+  });
   client.on(Events.GuildScheduledEventUpdate, (oldEvent, newEvent) => {
     if (!newEvent.guild || !oldEvent) return;
     const changes: string[] = [];
@@ -590,3 +616,4 @@ export function registerLogEvents(client: Client): void {
     if (message.guild) void sendLog(message.guild, "reactions", new EmbedBuilder().setColor(NEUTRAL).setTitle("All reactions removed").addFields({ name: "Channel", value: `<#${message.channelId}>` }, { name: "Message", value: message.url }).setTimestamp());
   });
 }
+

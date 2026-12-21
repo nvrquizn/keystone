@@ -2,11 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   PermissionFlagsBits,
+  AttachmentBuilder,
+  EmbedBuilder,
   SlashCommandBuilder,
 } from "discord.js";
 
 import type { BotCommand } from "../lib/command.js";
 import { requireStaff } from "../lib/permissions.js";
+import { readJson } from "../storage/json-store.js";
+import { DEFAULT_MODNOTES, type ModNotesFile } from "../storage/schema.js";
+import { summarizeWarnings, warningReport } from "../features/warning-summary-core.js";
+import { gzipSync } from "node:zlib";
 
 type Rec = Record<string, unknown> & {
   __path?: string[];
@@ -287,15 +293,15 @@ export const warningsCommand:
   data: new SlashCommandBuilder()
     .setName("warnings")
     .setDescription(
-      "View a member's warning history.",
+      "View a member's history or all active server warnings.",
     )
     .setDMPermission(false)
     .setDefaultMemberPermissions(null)
     .addUserOption(option =>
       option
         .setName("user")
-        .setDescription("Member")
-        .setRequired(true),
+        .setDescription("Member (omit for server-wide active warnings)")
+        .setRequired(false),
     ),
 
   async execute(interaction) {
@@ -307,10 +313,45 @@ export const warningsCommand:
     }
 
     const user =
-      interaction.options.getUser(
-        "user",
-        true,
-      );
+      interaction.options.getUser("user");
+
+    if (!user) {
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const now = Date.now();
+        const data = await readJson<ModNotesFile>("modnotes", DEFAULT_MODNOTES);
+        const summary = summarizeWarnings(data.guilds[interaction.guild.id] ?? [], now);
+        const embed = new EmbedBuilder()
+          .setColor(0x8297ab)
+          .setTitle("Server-wide active warnings")
+          .setDescription("All stored active warnings for this server. Expired and revoked warnings are excluded; records may include former or banned members.")
+          .addFields(
+            { name: "Active warnings", value: String(summary.total), inline: true },
+            { name: "Users with warnings", value: String(summary.users.length), inline: true },
+            { name: "Permanent / expiring", value: `${summary.permanent} / ${summary.expiring}`, inline: true },
+            { name: "One warning", value: String(summary.one), inline: true },
+            { name: "Two warnings", value: String(summary.two), inline: true },
+            { name: "Three or more", value: String(summary.threePlus), inline: true },
+          )
+          .setTimestamp(now);
+        if (!summary.total) {
+          await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
+          return;
+        }
+        const guild = interaction.guild;
+        const nameOf = (id: string) => guild.members.cache.get(id)?.user.tag ?? interaction.client.users.cache.get(id)?.tag ?? "User";
+        const report = Buffer.from(warningReport(summary, nameOf, now), "utf8");
+        const compress = report.length > 5 * 1024 * 1024;
+        const file = new AttachmentBuilder(compress ? gzipSync(report) : report, {
+          name: `active-warnings-${guild.id}.txt${compress ? ".gz" : ""}`,
+        });
+        await interaction.editReply({ embeds: [embed], files: [file], allowedMentions: { parse: [] } });
+      } catch (error) {
+        console.error("[warnings] Server-wide report failed:", error);
+        await interaction.editReply({ content: "Keystone could not generate the active-warning report. Please try again or check the bot logs.", embeds: [], files: [] });
+      }
+      return;
+    }
 
     const file = path.join(
       process.env.DATA_DIR ||
@@ -575,3 +616,4 @@ export const warningsCommand:
     }
   },
 };
+
