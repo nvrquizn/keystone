@@ -9,7 +9,7 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import type { BotCommand } from "../lib/command.js";
-import { requireStaff, canTarget } from "../lib/permissions.js";
+import { requireStaff, canTarget, hasScope } from "../lib/permissions.js";
 import { sendLog } from "../lib/logging.js";
 import { activeWarnings, recordAction, syncWarningRole } from "../features/moderation-workflow.js";
 import { addModNote, getModNotes } from "../features/modnotes.js";
@@ -676,7 +676,13 @@ export const dmCommand: BotCommand = {
       o.setName("message").setDescription("Message to send").setRequired(true).setMaxLength(1800),
     ),
   async execute(interaction) {
-    if (!(await requireStaff(interaction)) || !interaction.inCachedGuild()) return;
+    // Acknowledge before permission lookups or any DM/audit-log I/O.
+    // The acknowledgement contains no private message content.
+    await interaction.deferReply();
+    if (!interaction.inCachedGuild() || !(await hasScope(interaction, "moderation.all"))) {
+      await interaction.editReply({ content: "You do not have permission to use this command." });
+      return;
+    }
 
     const user = interaction.options.getUser("user", true);
     const message = interaction.options.getString("message", true);
@@ -686,32 +692,43 @@ export const dmCommand: BotCommand = {
       `**Message from ${interaction.guild.name} Staff**\n${message}`,
     );
 
-    await recordAction(interaction.guild.id,{actorId:interaction.user.id,targetId:user.id,targetUsername:user.username,action:"dm",reason:message,outcome:delivered?"succeeded":"failed",dmDelivered:delivered});
-    await sendLog(
-      interaction.guild,
-      "moderation",
-      new EmbedBuilder()
-        .setColor(0x78909c)
-        .setTitle("Staff DM sent")
-        .addFields(
-          { name: "Recipient", value: `${user.tag} (${user.id})` },
-          { name: "Moderator", value: `${interaction.user.tag} (${interaction.user.id})` },
-          { name: "Message", value: message },
-          { name: "DM delivered", value: delivered ? "Yes" : "No" },
-        )
-        .setTimestamp(),
-    );
-
-    if (delivered) {
-      await interaction.reply({
-        content: `Message sent to ${targetLabel(user)}.`,
-      });
-    } else {
-      await interaction.reply({
-        content: `I could not DM ${targetLabel(user)}. They may have DMs disabled.`,
-        ephemeral: true,
-      });
+    // Keep the delivery result distinct from failures recording it.
+    // Never retry a DM simply because logging or confirmation failed.
+    let loggingFailed = false;
+    try {
+      await recordAction(interaction.guild.id, { actorId: interaction.user.id, targetId: user.id, targetUsername: user.username, action: "dm", reason: message, outcome: delivered ? "succeeded" : "failed", dmDelivered: delivered });
+    } catch (error) {
+      loggingFailed = true;
+      console.error("[dm] Could not save staff DM audit record:", error);
     }
+
+    try {
+      await sendLog(
+        interaction.guild,
+        "moderation",
+        new EmbedBuilder()
+          .setColor(0x78909c)
+          .setTitle(delivered ? "Staff DM sent" : "Staff DM delivery failed")
+          .setDescription(message)
+          .addFields(
+            { name: "Recipient", value: `${user.tag} (${user.id})` },
+            { name: "Moderator", value: `${interaction.user.tag} (${interaction.user.id})` },
+            { name: "DM delivered", value: delivered ? "Yes" : "No" },
+          )
+          .setTimestamp(),
+      );
+    } catch (error) {
+      loggingFailed = true;
+      console.error("[dm] Could not create staff DM log:", error);
+    }
+
+    const result = delivered
+      ? `Message sent to ${targetLabel(user)}.`
+      : `I could not DM ${targetLabel(user)}. They may have DMs disabled.`;
+    await interaction.editReply({
+      content: result + (loggingFailed ? " The moderation record could not be fully saved. Check the bot logs before retrying." : ""),
+      allowedMentions: { parse: [] },
+    });
   },
 };
 
@@ -803,3 +820,4 @@ export const purgeCommand: BotCommand = {
     );
   },
 };
+
