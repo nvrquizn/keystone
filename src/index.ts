@@ -1,3 +1,4 @@
+import { registerPersonalAlerts } from "./features/personal-alerts.js";
 import { registerPrevention } from "./features/prevention.js";
 import { registerReports } from "./features/reports.js";
 import { registerCaseLogWorker } from "./features/case-log.js";
@@ -52,6 +53,7 @@ registerLeveling(client);
 registerTicketInteractions(client);
 registerAutomod(client);
 registerPrevention(client);
+registerPersonalAlerts(client, config.GUILD_ID);
 registerReports(client);
 registerForumGuard(client);
 registerForumRestrictionWorker(client);
