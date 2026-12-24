@@ -18,6 +18,7 @@ import { sendLog } from "../lib/logging.js";
 import { recordAction } from "./moderation-workflow.js";
 import { getPolicy, memberHasScope } from "../lib/permissions.js";
 import { readJson, updateJson } from "../storage/json-store.js";
+import { collectTranscript, deliverTranscript } from "./ticket-transcript.js";
 
 export const TICKET_OPEN_ID = "feral:ticket:open";
 export const TICKET_CATEGORY_ID = "feral:ticket:category";
@@ -33,7 +34,7 @@ export const ticketLocks = new Set<string>();
 const creationLocks = new Set<string>();
 const duplicatePrefix = "feral:ticket:distinct:";
 const ticketKinds:Record<string,TicketKind>={};
-type ArchiveRecord = { messageId: string; destinationId: string; privateTicket: boolean; archivedAt: number };
+type ArchiveRecord = { messageId: string; messageIds?: string[]; destinationId: string; privateTicket: boolean; archivedAt: number };
 type ArchiveRecords = Record<string, ArchiveRecord>;
 const emptyArchives: ArchiveRecords = {};
 export async function hasTicketArchive(channel: TextChannel): Promise<boolean> {
@@ -408,35 +409,10 @@ async function publishClosedMetadata(channel:TextChannel, ownerId:string, number
 }
 
 async function transcript(channel: TextChannel): Promise<string> {
-  const all: any[] = [];
-  let before: string | undefined;
-
-  while (all.length < 1000) {
-    const batch = await channel.messages.fetch({ limit: 100, before });
-
-    if (!batch.size) break;
-
-    all.push(...batch.values());
-    before = batch.last()?.id;
-
-    if (batch.size < 100) break;
-  }
-
-  return all
-    .reverse()
-    .map(m => {
-      const attachments = [...m.attachments.values()]
-        .map((a: any) => a.url)
-        .join(" ");
-
-      const line = `[${new Date(m.createdTimestamp).toISOString()}] ${
-        m.author.tag
-      }: ${m.cleanContent}`;
-
-      return attachments ? `${line} ${attachments}` : line;
-    })
-    .join("\n")
-    .slice(0, 900_000) + (all.length >= 1000 ? "\n[Transcript limited to the most recent 1,000 messages; content may also be truncated.]" : "\n[Transcript text capped at 900,000 characters.]");
+  return collectTranscript(async before => {
+    const batch = await channel.messages.fetch({ limit: 100, before, cache: false });
+    return [...batch.values()];
+  });
 }
 
 // Delegated private-ticket management never grants channel access or returns transcript data.
@@ -475,9 +451,17 @@ export async function manageOwnerOnlyTicket(guild: Guild, channelId: string, act
       step("generating private transcript");
       const body = await transcript(channel);
       step("sending transcript to server owner (check whether owner DMs are available)");
-      const message = await (await guild.fetchOwner()).send({content:"Confidential ticket #"+number+" transcript.",files:[new AttachmentBuilder(Buffer.from(body||"No transcript content.","utf8"),{name:"ticket-"+number+".txt"})]});
+      const owner = await guild.fetchOwner();
+      const delivery = await deliverTranscript(number, body, async ({name, data, part, total}) => {
+        step(`sending transcript part ${part}/${total} to server owner`);
+        return owner.send({
+          content: `Confidential ticket #${number} transcript.` + (total > 1 ? ` Part ${part}/${total}.` : ""),
+          files: [new AttachmentBuilder(data, {name})],
+          allowedMentions: {parse: []},
+        });
+      });
       step("saving private archive receipt");
-      const receipt = {messageId:message.id,destinationId:message.channelId,privateTicket:true,archivedAt:Date.now()};
+      const receipt = {...delivery,privateTicket:true,archivedAt:Date.now()};
       await updateJson("ticket-archives",emptyArchives,records=>{records[channelId]=receipt;});
       saved = receipt;
     }
@@ -769,14 +753,18 @@ export function registerTicketInteractions(client: Client): void {
           await freezeTicket(channel,bot.id,interaction.guild.ownerId);
           step("generating transcript");
           const body = await transcript(channel);
-          const file = new AttachmentBuilder(Buffer.from(body || "No transcript content.", "utf8"), { name: `ticket-${number}.txt` });
           step("delivering transcript");
-          const message = privateTicket
-            ? await (await interaction.guild.fetchOwner()).send({ content: `Confidential ticket #${number} transcript.`, files: [file] })
-            : await (archive as TextChannel).send({ content: `Ticket #${number} transcript. Closed by ${interaction.user.id}.`, files: [file], allowedMentions: { parse: [] } });
+          const delivery = await deliverTranscript(number, body, async ({name, data, part, total}) => {
+            step(`delivering transcript part ${part}/${total}`);
+            return (archive as TextChannel).send({
+              content: `Ticket #${number} transcript. Closed by ${interaction.user.id}.` + (total > 1 ? ` Part ${part}/${total}.` : ""),
+              files: [new AttachmentBuilder(data, {name})],
+              allowedMentions: {parse: []},
+            });
+          });
           step("persisting archive receipt");
           await updateJson("ticket-archives", emptyArchives, records => {
-            records[channel.id] = { messageId: message.id, destinationId: message.channelId, privateTicket, archivedAt: Date.now() };
+            records[channel.id] = { ...delivery, privateTicket, archivedAt: Date.now() };
           });
         }
         step("updating ticket status");
