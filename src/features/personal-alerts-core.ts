@@ -37,23 +37,3 @@ export function matchPersonalKeywords(content: string, recipientId?: string): st
 export function isTicketChannel(name: string, topic?: string | null): boolean {
   return /^\s*(?:ticket|closed)-/i.test(name) || /FERAL ticket owner:/i.test(topic ?? "");
 }
-
-export function channelNameKey(name: string): string {
-  return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-}
-
-const HOUR = 60 * 60_000;
-export const INACTIVITY_MS = 4 * HOUR;
-export const PING_SPACING_MS = 6 * HOUR;
-export const PING_WINDOW_MS = 24 * HOUR;
-export const MAX_PINGS = 4;
-
-export function recentPings(pings: readonly number[], now: number): number[] {
-  return pings.filter(t => Number.isFinite(t) && t > now - PING_WINDOW_MS && t <= now).sort((a,b) => a-b);
-}
-
-export function shouldSendCheckIn(now: number, lastActivity: number, pingTimes: readonly number[], inVoice: boolean): boolean {
-  if (inVoice || !Number.isFinite(lastActivity) || now - lastActivity < INACTIVITY_MS) return false;
-  const pings = recentPings(pingTimes, now);
-  return pings.length < MAX_PINGS && (pings.length === 0 || now - pings[pings.length-1]! >= PING_SPACING_MS);
-}
