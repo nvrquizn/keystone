@@ -12,17 +12,15 @@ test("matches decorated moderator and trial moderator role names, not unrelated 
   assert.equal(isTicketPanelName("ticket-guidelines"), false);
 });
 
-test("three distinct pings, across channels, trigger once within a rolling five minutes", () => {
+test("two distinct pings, across channels, trigger once within a rolling five minutes", () => {
   const t = new StaffHelpTracker();
   assert.equal(t.record("g", "u", "c", "1", 0), false);
   assert.equal(t.record("g", "u", "c", "1", 1), false);
-  assert.equal(t.record("g", "u", "d", "2", 60_000), false);
-  assert.equal(t.record("g", "u", "c", "3", STAFF_HELP_WINDOW_MS), true);
-  assert.equal(t.record("g", "u", "d", "4", STAFF_HELP_WINDOW_MS + 1), false);
+  assert.equal(t.record("g", "u", "d", "2", STAFF_HELP_WINDOW_MS), true);
+  assert.equal(t.record("g", "u", "d", "3", STAFF_HELP_WINDOW_MS + 1), false);
   const later = STAFF_HELP_WINDOW_MS + STAFF_HELP_MEMBER_COOLDOWN_MS;
-  assert.equal(t.record("g", "u", "c", "5", later), false);
-  assert.equal(t.record("g", "u", "c", "6", later + 1), false);
-  assert.equal(t.record("g", "u", "c", "7", later + 2), true);
+  assert.equal(t.record("g", "u", "c", "4", later), false);
+  assert.equal(t.record("g", "u", "c", "5", later + 1), true);
 });
 
 test("old pings expire, and members and guilds have independent counts", () => {
@@ -32,17 +30,38 @@ test("old pings expire, and members and guilds have independent counts", () => {
   assert.equal(t.record("other", "u", "c", "3", 2), false);
   t.prune(STAFF_HELP_WINDOW_MS + 1);
   assert.equal(t.record("g", "u", "c", "4", STAFF_HELP_WINDOW_MS + 1), false);
-  assert.equal(t.record("g", "u", "c", "5", STAFF_HELP_WINDOW_MS + 2), false);
-  assert.equal(t.record("g", "u", "c", "6", STAFF_HELP_WINDOW_MS + 3), true);
+  assert.equal(t.record("g", "u", "c", "5", STAFF_HELP_WINDOW_MS + 2), true);
 });
 
 test("channel cooldown prevents multiple members from turning help notices into spam", () => {
   const t = new StaffHelpTracker();
-  for (const [u, id] of [["a","1"],["a","2"],["b","3"],["b","4"]] as const)
-    assert.equal(t.record("g", u, "c", id, 0), false);
-  assert.equal(t.record("g", "a", "c", "5", 1), true);
-  assert.equal(t.record("g", "b", "c", "6", 2), false);
-  assert.equal(t.record("g", "b", "c", "7", STAFF_HELP_CHANNEL_COOLDOWN_MS + 1), true);
+  assert.equal(t.record("g", "a", "c", "1", 0), false);
+  assert.equal(t.record("g", "b", "c", "2", 0), false);
+  assert.equal(t.record("g", "a", "c", "3", 1), true);
+  assert.equal(t.record("g", "b", "c", "4", 2), false);
+  assert.equal(t.record("g", "b", "c", "5", STAFF_HELP_CHANNEL_COOLDOWN_MS + 1), true);
+});
+
+test("moderator activity before or between pings suppresses notices for five minutes", () => {
+  const t = new StaffHelpTracker();
+  assert.equal(t.record("g", "u", "c", "1", 0), false);
+  t.staffSpoke("g", "c", 1_000);
+  assert.equal(t.record("g", "u", "c", "2", 1_001), false);
+  assert.equal(t.record("g", "u", "c", "3", 1_000 + STAFF_HELP_WINDOW_MS), false);
+  t.prune(1_001 + STAFF_HELP_WINDOW_MS);
+  assert.equal(t.record("g", "u", "c", "4", 1_001 + STAFF_HELP_WINDOW_MS), false);
+  assert.equal(t.record("g", "u", "c", "5", 1_002 + STAFF_HELP_WINDOW_MS), true);
+});
+
+test("staff messages clear prior pings in that channel, not unrelated channel or guild pings", () => {
+  const t = new StaffHelpTracker();
+  assert.equal(t.record("g", "u", "c", "1", 0), false);
+  t.staffSpoke("g", "c", 1);
+  // The already answered ping must not combine with a ping in another channel.
+  assert.equal(t.record("g", "u", "d", "2", 2), false);
+  t.staffSpoke("other", "d", 3);
+  t.staffSpoke("g", "staff-only", 3);
+  assert.equal(t.record("g", "u", "d", "3", 4), true);
 });
 
 test("notice links the accessible ticket panel and offers /report", () => {
@@ -51,7 +70,7 @@ test("notice links the accessible ticket panel and offers /report", () => {
   assert.match(staffHelpNotice(), /\/report/);
 });
 
-test("message handler ignores bots, ordinary text, tickets and staff; replies without pinging", async () => {
+test("message handler ignores bots, ordinary text, tickets and tracks staff activity without pinging", async () => {
   const client = new EventEmitter();
   registerStaffHelpNotices(client as unknown as Client, "g");
   const sent: any[] = [];
@@ -67,13 +86,17 @@ test("message handler ignores bots, ordinary text, tickets and staff; replies wi
   await handle({...base,id:"hook",webhookId:"hook"});
   await handle({...base,id:"ordinary",mentions:{roles:new Collection()}});
   await handle({...base,id:"ticket",channel:{...source,name:"ticket-1-user"}});
-  await handle({...base,id:"staff",member:{...base.member,roles:{cache:roles}}});
+  await handle({...base,id:"staff",member:{...base.member,roles:{cache:roles}},mentions:{roles:new Collection()},channelId:"staff-other"});
   await handle({...base,id:"wrong-guild",guildId:"other"});
-  await handle({...base,id:"1"});
-  await handle({...base,id:"2"});
+  // A moderator message with no pings prevents a reminder in that channel.
+  await handle({...base,id:"active",channelId:"active",member:{...base.member,roles:{cache:roles}},mentions:{roles:new Collection()}});
+  await handle({...base,id:"active-1",channelId:"active"});
+  await handle({...base,id:"active-2",channelId:"active"});
   assert.equal(sent.length,0);
+  await handle({...base,id:"1"});
+  assert.equal(sent.length,0);
+  await handle({...base,id:"2"});
   await handle({...base,id:"3"});
-  await handle({...base,id:"4"});
   assert.equal(sent.length,1);
   assert.equal(sent[0].content,staffHelpNotice("panel"));
   assert.deepEqual(sent[0].allowedMentions,{parse:[],repliedUser:false});

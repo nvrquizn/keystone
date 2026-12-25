@@ -4,7 +4,7 @@ import { isTicketChannel } from "./personal-alerts-core.js";
 export const STAFF_HELP_WINDOW_MS = 5 * 60_000;
 export const STAFF_HELP_MEMBER_COOLDOWN_MS = 10 * 60_000;
 export const STAFF_HELP_CHANNEL_COOLDOWN_MS = 30_000;
-export const STAFF_HELP_THRESHOLD = 3;
+export const STAFF_HELP_THRESHOLD = 2;
 
 function normalizedName(name: string): string {
   return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -24,7 +24,7 @@ export function staffHelpNotice(ticketChannelId?: string): string {
 }
 
 type MemberState = {
-  messages: Map<string, number>;
+  messages: Map<string, { at: number; channelKey: string }>;
   cooldownUntil: number;
 };
 
@@ -33,16 +33,37 @@ type MemberState = {
 export class StaffHelpTracker {
   private readonly members = new Map<string, MemberState>();
   private readonly channels = new Map<string, number>();
+  private readonly staffActivity = new Map<string, number>();
+
+  /** Any recent staff message in the same channel counts as availability, not
+   * necessarily a reply. Activity in unrelated channels does not suppress help. */
+  staffSpoke(guildId: string, channelId: string, now: number): void {
+    this.staffActivity.set(guildId + ":" + channelId, now);
+  }
+
+  private staffRecentlyActive(channelKey: string, now: number): boolean {
+    const at = this.staffActivity.get(channelKey);
+    return at !== undefined && now - at <= STAFF_HELP_WINDOW_MS;
+  }
+
+  private pruneMessages(state: MemberState, now: number): void {
+    for (const [id, ping] of state.messages) {
+      const staffAt = this.staffActivity.get(ping.channelKey);
+      if (now - ping.at > STAFF_HELP_WINDOW_MS || (staffAt !== undefined && staffAt >= ping.at))
+        state.messages.delete(id);
+    }
+  }
 
   record(guildId: string, userId: string, channelId: string, messageId: string, now: number): boolean {
     const memberKey = guildId + ":" + userId;
     const channelKey = guildId + ":" + channelId;
-    const state = this.members.get(memberKey) ?? { messages: new Map<string, number>(), cooldownUntil: 0 };
+    if (this.staffRecentlyActive(channelKey, now)) return false;
+    const state = this.members.get(memberKey) ?? { messages: new Map<string, {at: number; channelKey: string}>(), cooldownUntil: 0 };
     this.members.set(memberKey, state);
-    for (const [id, at] of state.messages) if (now - at > STAFF_HELP_WINDOW_MS) state.messages.delete(id);
+    this.pruneMessages(state, now);
     if (state.cooldownUntil > now || state.messages.has(messageId)) return false;
-    state.messages.set(messageId, now);
-    // Only the most recent three distinct messages are needed, even during channel cooldown.
+    state.messages.set(messageId, { at: now, channelKey });
+    // Only the most recent two distinct messages are needed, even during channel cooldown.
     while (state.messages.size > STAFF_HELP_THRESHOLD) state.messages.delete(state.messages.keys().next().value!);
     if (state.messages.size < STAFF_HELP_THRESHOLD || (this.channels.get(channelKey) ?? 0) > now) return false;
 
@@ -55,10 +76,11 @@ export class StaffHelpTracker {
 
   prune(now: number): void {
     for (const [key, state] of this.members) {
-      for (const [id, at] of state.messages) if (now - at > STAFF_HELP_WINDOW_MS) state.messages.delete(id);
+      this.pruneMessages(state, now);
       if (!state.messages.size && state.cooldownUntil <= now) this.members.delete(key);
     }
     for (const [key, until] of this.channels) if (until <= now) this.channels.delete(key);
+    for (const [key, at] of this.staffActivity) if (now - at > STAFF_HELP_WINDOW_MS) this.staffActivity.delete(key);
   }
 }
 
@@ -68,11 +90,13 @@ export function registerStaffHelpNotices(client: Client, guildId: string): void 
 
   client.on(Events.MessageCreate, async message => {
     if (!message.inGuild() || message.guildId !== guildId || message.author.bot || message.webhookId) return;
-    // Only real Discord role mentions count, not typed role names or individual staff mentions.
-    if (!message.mentions.roles.some(role => role.id !== guildId && isModeratorRoleName(role.name))) return;
     const member = message.member;
-    if (!member || member.permissions.has(P.Administrator) ||
-        member.roles.cache.some(role => isModeratorRoleName(role.name))) return;
+    if (!member) return;
+    const isModerator = member.roles.cache.some(role => isModeratorRoleName(role.name));
+    // Only real Discord role mentions count, not typed role names or individual staff mentions.
+    // Moderator messages are checked even when they contain no role mentions.
+    if (!isModerator && (member.permissions.has(P.Administrator) ||
+        !message.mentions.roles.some(role => role.id !== guildId && isModeratorRoleName(role.name)))) return;
 
     // Users already in a support ticket need not be directed to open another one.
     const source = message.channel;
@@ -82,7 +106,12 @@ export function registerStaffHelpNotices(client: Client, guildId: string): void 
     if (source.isThread() && source.parent &&
         isTicketChannel(source.parent.name, "topic" in source.parent ? source.parent.topic : undefined)) return;
 
-    if (!tracker.record(guildId, message.author.id, message.channelId, message.id, Date.now())) return;
+    const now = Date.now();
+    if (isModerator) {
+      tracker.staffSpoke(guildId, message.channelId, now);
+      return;
+    }
+    if (!tracker.record(guildId, message.author.id, message.channelId, message.id, now)) return;
     try {
       const panels = message.guild.channels.cache.filter(channel =>
         channel.type === ChannelType.GuildText && isTicketPanelName(channel.name) &&
