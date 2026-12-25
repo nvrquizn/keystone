@@ -1,3 +1,4 @@
+import { registerStaffHelpNotices } from "./features/staff-help-notices.js";
 import { registerPersonalAlerts } from "./features/personal-alerts.js";
 import { registerPrevention } from "./features/prevention.js";
 import { registerReports } from "./features/reports.js";
@@ -68,6 +69,7 @@ registerWarningWorker(client);
 registerCaseLogWorker(client);
 registerEventWorker(client);
 registerAvailabilityMentionNotices(client);
+registerStaffHelpNotices(client, config.GUILD_ID);
 registerAppealPortal(client);
 
 client.once(Events.ClientReady, readyClient => {
