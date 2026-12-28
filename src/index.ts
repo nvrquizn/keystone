@@ -36,6 +36,7 @@ import { registerLogEvents } from "./events/logs.js";
 import { registerInviteTracking } from "./events/invites.js";
 import { registerSelfRoleInteractions } from "./features/selfroles.js";
 import { registerRoleMappings } from "./features/role-mapping.js";
+import { registerVerificationGuard } from "./features/verification-guard.js";
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -64,6 +65,7 @@ registerLogEvents(client);
 registerInviteTracking(client);
 registerSelfRoleInteractions(client);
 registerRoleMappings(client);
+registerVerificationGuard(client, config.GUILD_ID);
 registerReminderWorker(client);
 registerWarningWorker(client);
 registerCaseLogWorker(client);
