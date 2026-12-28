@@ -8,6 +8,13 @@ test("matches all requested aliases and staff names as whole case-insensitive wo
   assert.deepEqual(matchPersonalKeywords("ADMINS MODS moderators administrators ＭＯＤ mod"), ["admins","mods","moderators","administrators","mod"]);
 });
 
+test("matches staff references, plurals, and staff phrases without matching unrelated substrings", () => {
+  assert.deepEqual(matchPersonalKeywords("STAFF, staffs, Staffer, staffers, staff member, staff team, staff's decision, ＳＴＡＦＦ"),
+    ["staff","staffs","staffer","staffers"]);
+  assert.deepEqual(matchPersonalKeywords("staffroom understaffed staffing stafford staffers123"), []);
+  assert.deepEqual(matchPersonalKeywords("staff and MODS and staff"), ["staff","mods"]);
+});
+
 test("matches one-edit and transposed distinctive names, without broad short-word fuzzy matches", () => {
   assert.deepEqual(matchPersonalKeywords("Sakmet sakhmte Morghull morguhl morgull"), ["sakmet","sakhmte","morghull","morguhl","morgull"]);
   assert.deepEqual(matchPersonalKeywords("modern model modification modded sakura morgue more adminship modeler asking"), []);

@@ -2,6 +2,7 @@ const EXACT = new Set([
   "sak", "sakhmet", "morg", "morghul", "morgul",
   "admin", "admins", "administrator", "administrators",
   "mod", "mods", "moderator", "moderators",
+  "staff", "staffs", "staffer", "staffers",
 ]);
 const FUZZY = ["sakhmet", "morghul", "morgul"];
 const NON_ALIAS_WORDS = new Set(["morgue", "morgues"]);
