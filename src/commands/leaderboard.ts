@@ -6,9 +6,29 @@ import { currentWeeklyXp } from "../features/leveling.js";
 
 const choices = [
   { name: "Weekly XP", value: "weekly" },
-  { name: "Total XP", value: "xp" },
   { name: "Highest Level", value: "level" },
 ] as const;
+
+type LeaderboardRow = { id: string; record: { level: number; xp: number }; weekly: number };
+
+export function buildLeaderboard(rows: LeaderboardRow[], requestedType: string, limit: number): EmbedBuilder {
+  // Old client caches may still submit the retired xp option; treat it as level.
+  const weekly = requestedType === "weekly";
+  const ranked = [...rows].sort(weekly
+    ? (a, b) => b.weekly - a.weekly || b.record.xp - a.record.xp
+    : (a, b) => b.record.level - a.record.level || b.record.xp - a.record.xp);
+  const lines = ranked.slice(0, limit).map((row, index) => {
+    const rank = index + 1;
+    return weekly
+      ? `**${rank}.** <@${row.id}> — **${row.weekly.toLocaleString()} XP** this week · Level ${row.record.level}`
+      : `**${rank}.** <@${row.id}> — **Level ${row.record.level}** · ${row.record.xp.toLocaleString()} XP`;
+  });
+  return new EmbedBuilder()
+    .setColor(0x8297ab)
+    .setTitle(weekly ? "Weekly XP Leaderboard" : "Level Leaderboard")
+    .setDescription(lines.length ? lines.join("\n") : "No XP has been earned yet.")
+    .setTimestamp();
+}
 
 export const leaderboardCommand: BotCommand = {
   data: new SlashCommandBuilder().setName("leaderboard").setDescription("Show the FERAL activity leaderboard.")
@@ -26,24 +46,7 @@ export const leaderboardCommand: BotCommand = {
       .filter(([id]) => members.has(id))
       .map(([id, record]) => ({ id, record, weekly: currentWeeklyXp(record) }));
 
-    if (type === "weekly") rows.sort((a, b) => b.weekly - a.weekly || b.record.xp - a.record.xp);
-    else if (type === "level") rows.sort((a, b) => b.record.level - a.record.level || b.record.xp - a.record.xp);
-    else rows.sort((a, b) => b.record.xp - a.record.xp || b.record.level - a.record.level);
-
-    const shown = rows.slice(0, limit);
-    const title = type === "weekly" ? "Weekly XP Leaderboard" : type === "level" ? "Level Leaderboard" : "Total XP Leaderboard";
-    const lines = shown.map((row, index) => {
-      const rank = index + 1;
-      if (type === "weekly") return `**${rank}.** <@${row.id}> — **${row.weekly.toLocaleString()} XP** this week · Level ${row.record.level}`;
-      if (type === "level") return `**${rank}.** <@${row.id}> — **Level ${row.record.level}** · ${row.record.xp.toLocaleString()} XP`;
-      return `**${rank}.** <@${row.id}> — **${row.record.xp.toLocaleString()} XP** · Level ${row.record.level}`;
-    });
-
-    const embed = new EmbedBuilder()
-      .setColor(0x8297ab)
-      .setTitle(title)
-      .setDescription(lines.length ? lines.join("\n") : "No XP has been earned yet.")
-      .setTimestamp();
+    const embed = buildLeaderboard(rows, type, limit);
     await interaction.reply({ embeds: [embed], allowedMentions: { users: [] } });
   },
 };
