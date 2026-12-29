@@ -6,6 +6,7 @@ import { permissionsCommand, warningRoleCommand, historyCommand, caseCommand, au
 import { contentGuardCommand } from "./contentguard.js";
 import { slowmodeCommand } from "./slowmode.js";
 import { forumGuardCommand } from "./forumguard.js";
+import { ticketRestrictCommand } from "./ticketrestrict.js";
 import { forumRestrictCommand } from "./forumrestrict.js";
 import { lfgCommand } from "./lfg.js";
 import { syncTiersCommand } from "./sync-tiers.js";
@@ -99,6 +100,7 @@ export const commands: BotCommand[] = [
   slowmodeCommand,
   forumGuardCommand,
   forumRestrictCommand,
+  ticketRestrictCommand,
   lfgCommand,
   syncTiersCommand,
   giveawayCommand,

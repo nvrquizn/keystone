@@ -8,6 +8,8 @@ export const automodCommand: BotCommand = {
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand(s => s.setName("enabled").setDescription("Enable or disable custom automod")
       .addBooleanOption(o => o.setName("value").setDescription("Enabled").setRequired(true)))
+    .addSubcommand(s => s.setName("invites").setDescription("Enable or disable Discord invite removal and staff alerts")
+      .addBooleanOption(o => o.setName("value").setDescription("Enabled").setRequired(true)))
     .addSubcommand(s => s.setName("block").setDescription("Add a blocked term")
       .addStringOption(o => o.setName("term").setDescription("Term or phrase").setRequired(true).setMaxLength(100)))
     .addSubcommand(s => s.setName("unblock").setDescription("Remove a blocked term")
@@ -22,6 +24,13 @@ export const automodCommand: BotCommand = {
       const value = interaction.options.getBoolean("value", true);
       await updateGuildSettings(interaction.guild.id, s => { s.automod.enabled = value; });
       await interaction.reply({ content: `Custom automod ${value ? "enabled" : "disabled"}.`, ephemeral: true });
+      return;
+    }
+    if (sub === "invites") {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) { await interaction.reply({ content: "Administrator permission required.", ephemeral: true }); return; }
+      const value = interaction.options.getBoolean("value", true);
+      await updateGuildSettings(interaction.guild.id, s => { s.automod.inviteLinks = value; });
+      await interaction.reply({ content: `Discord invite removal and staff alerts ${value ? "enabled" : "disabled"}.`, ephemeral: true });
       return;
     }
     if (sub === "block") {

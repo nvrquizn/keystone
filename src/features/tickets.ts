@@ -18,6 +18,7 @@ import { sendLog } from "../lib/logging.js";
 import { recordAction } from "./moderation-workflow.js";
 import { getPolicy, memberHasScope } from "../lib/permissions.js";
 import { readJson, updateJson } from "../storage/json-store.js";
+import { assertCanOpenTicket } from "./ticket-restrictions.js";
 import { collectTranscript, deliverTranscript } from "./ticket-transcript.js";
 
 export const TICKET_OPEN_ID = "feral:ticket:open";
@@ -311,6 +312,7 @@ async function createTicket(
     ],
   });
 
+  await assertCanOpenTicket(guild.id, member.id);
   const channel = await guild.channels.create({
     name: `ticket-${numberText}-${safeName(member.user.username)}`,
     type: ChannelType.GuildText,
@@ -517,10 +519,15 @@ export function registerTicketInteractions(client: Client): void {
       interaction.isButton() &&
       interaction.customId === TICKET_OPEN_ID
     ) {
-      await interaction.reply({
+      await interaction.deferReply({ ephemeral: true });
+      try { await assertCanOpenTicket(interaction.guildId, interaction.user.id); }
+      catch (error) {
+        await interaction.editReply({ content: error instanceof Error ? error.message : "Ticket access could not be verified. Please try again later.", components: [] });
+        return;
+      }
+      await interaction.editReply({
         content: "What is your ticket about?",
         components: ticketCategoryPicker(),
-        ephemeral: true,
       });
 
       return;
@@ -557,6 +564,7 @@ export function registerTicketInteractions(client: Client): void {
       creationLocks.add(creationKey);
       try {
         if(distinct&&interaction.isButton())await interaction.deferUpdate();else await interaction.deferReply({ ephemeral: true });
+        await assertCanOpenTicket(interaction.guildId, member.id);
         const settings=await getGuildSettings(interaction.guildId);
         if(settings.prevention.duplicateTickets&&!distinct){
           const existing=await overlappingTickets(interaction.guild,member,selected);

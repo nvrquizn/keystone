@@ -61,6 +61,7 @@ export interface GuildSettings {
   roleMappings: RoleMapping[];
   automod: {
     enabled: boolean;
+    inviteLinks: boolean;
     blockedTerms: string[];
     spamWindowSeconds: number;
     spamMessageCount: number;
@@ -87,7 +88,7 @@ export const DEFAULT_GUILD_SETTINGS: GuildSettings = {
   media: {},
   selfRoles: [],
   roleMappings: [],
-  automod: { enabled: false, blockedTerms: [], spamWindowSeconds: 8, spamMessageCount: 6 },
+  automod: { enabled: false, inviteLinks: true, blockedTerms: [], spamWindowSeconds: 8, spamMessageCount: 6 },
 };
 
 export const DEFAULT_SETTINGS: SettingsFile = { guilds: {} };

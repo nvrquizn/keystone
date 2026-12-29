@@ -39,7 +39,7 @@ export async function memberHasScope(member: GuildMember, scope: Scope): Promise
     ((scope === "availability.self" || (scope.startsWith("tickets.") && scope !== "tickets.configure")) && policy.roles[role.id]?.includes("moderation.all")));
 }
 export async function requireStaff(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict","ticketadd","sticky","embed","add-level","remove-level","add-xp","remove-xp","forumguard"]);
+  const scoped = new Set(["warn","unwarn","warnings","timeout","kick","ban","unban","softban","dm","purge","notes","history","case","slowmode","lockdown","unlockdown","forumrestrict","ticketrestrict","ticketadd","sticky","embed","add-level","remove-level","add-xp","remove-xp","forumguard"]);
   if (scoped.has(interaction.commandName) ? await hasScope(interaction, "moderation.all") : isStaff(interaction)) return true;
   await interaction.reply({ content: "You do not have permission to use this command.", ephemeral: true });
   return false;
