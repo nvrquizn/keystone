@@ -1,6 +1,8 @@
 export const mediaKinds = ["gif", "sticker", "image", "video", "attachment"] as const;
 export type MediaKind = typeof mediaKinds[number];
-export type GuardRule = "heading" | "text" | "gif-role" | "blocked-term" | "spam" | `rate-${MediaKind}`;
+export const rateKinds = ["all", ...mediaKinds] as const;
+export type RateKind = typeof rateKinds[number];
+export type GuardRule = "heading" | "text" | "gif-role" | "blocked-term" | "spam" | `rate-${RateKind}`;
 export type Exemptions = Partial<Record<GuardRule, { channels: string[]; roles: string[] }>>;
 export type MediaCounts = Record<MediaKind, number>;
 export type Rate = { count: number; seconds: number };
@@ -25,6 +27,40 @@ export function countMedia(content: string, attachments: Iterable<{name: string;
     else if (mime.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(a.name)) result.video++;
   }
   return result;
+}
+
+/** A combined content budget counts every posted item once, regardless of its
+ * media type. Discord-generated previews of links/uploads are not new items. */
+export function contentItems(
+  content: string,
+  attachmentIds: Iterable<string>,
+  stickerIds: Iterable<string>,
+  embedKeys: readonly string[] = [],
+  hasPoll = false,
+  forwardIds: Iterable<string> = [],
+): string[] {
+  const attachments = Array.from(attachmentIds, id => "attachment:" + id);
+  const stickers = Array.from(stickerIds, id => "sticker:" + id);
+  const links = Array.from(content.matchAll(/(?:https?:\/\/|(?<![\w@])www\.)[^\s<>]+/gi),
+    m => "link:" + m[0].replace(/[.,!?;:)\]}'"\x60]+$/g, ""));
+  // Link and attachment previews can arrive later as message updates. Count
+  // original items rather than counting those previews again.
+  const embeds = links.length || attachments.length ? [] : embedKeys.map(key => "embed:" + key);
+  return [...attachments, ...stickers, ...links, ...embeds, ...(hasPoll ? ["poll"] : []),
+    ...Array.from(forwardIds, id => "forward:" + id)];
+}
+
+/** Only new occurrences count on edits; removing items never refunds capacity. */
+export function newContentItemCount(current: readonly string[], previous: readonly string[] = []): number {
+  const remaining = new Map<string, number>();
+  for (const key of previous) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  let added = 0;
+  for (const key of current) {
+    const before = remaining.get(key) ?? 0;
+    if (before) remaining.set(key, before - 1);
+    else added++;
+  }
+  return added;
 }
 
 /** Sliding channel-wide window. Rejects atomically; rejected attempts never extend it. */

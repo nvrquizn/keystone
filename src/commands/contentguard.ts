@@ -8,14 +8,14 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import type { Client, Message } from "discord.js";
-import { countMedia, gifUrl, isExempt, MediaWindow, mediaKinds, type MediaKind, type GuardRule, type Exemptions, type Rate } from "../features/contentguard-core.js";
+import { countMedia, contentItems, newContentItemCount, gifUrl, isExempt, MediaWindow, rateKinds, type RateKind, type GuardRule, type Exemptions, type Rate } from "../features/contentguard-core.js";
 import type { BotCommand } from "../lib/command.js";
 
 type GuildGuard = {
   gifs: Record<string, string>;
   textwalls: Record<string, number>;
   exemptions?: Exemptions;
-  rates?: Record<string, Partial<Record<MediaKind, Rate>>>;
+  rates?: Record<string, Partial<Record<RateKind, Rate>>>;
 };
 type GuardStore = { guilds: Record<string, GuildGuard> };
 
@@ -93,11 +93,11 @@ const channelOption = (o: any) => o
   )
   .setRequired(true);
 
-const rules: GuardRule[] = ["heading", "text", "gif-role", "blocked-term", "spam", ...mediaKinds.map(k => `rate-${k}` as GuardRule)];
+const rules: GuardRule[] = ["heading", "text", "gif-role", "blocked-term", "spam", ...rateKinds.map(k => `rate-${k}` as GuardRule)];
 const ruleOption = (o: any) => o.setName("rule").setDescription("Restriction to exempt").setRequired(true)
   .addChoices(...rules.map(rule => ({name: rule, value: rule})));
-const kindOption = (o: any) => o.setName("media").setDescription("Media type").setRequired(true)
-  .addChoices(...mediaKinds.map(kind => ({name: kind, value: kind})));
+const kindOption = (o: any) => o.setName("media").setDescription("Media type; all combines non-text content").setRequired(true)
+  .addChoices(...rateKinds.map(kind => ({name: kind === "all" ? "all (combined content)" : kind, value: kind})));
 
 export function contentGuardExempt(guildId: string, rule: GuardRule, channel: string, parent: string, roles: readonly string[]): boolean {
   return isExempt(settings(guildId).exemptions ?? {}, rule, channel, parent, roles);
@@ -144,11 +144,11 @@ export const contentGuardCommand: BotCommand = {
     .addSubcommand(s => s.setName("exempt-channel").setDescription("Add or remove a channel exemption for one restriction")
       .addStringOption(ruleOption).addChannelOption(channelOption)
       .addBooleanOption(o => o.setName("enabled").setDescription("True to exempt; false to remove exemption").setRequired(true)))
-    .addSubcommand(s => s.setName("rate-set").setDescription("Set a shared channel-wide media rate limit")
+    .addSubcommand(s => s.setName("rate-set").setDescription("Set a shared channel-wide content or media rate limit")
       .addChannelOption(channelOption).addStringOption(kindOption)
       .addIntegerOption(o => o.setName("count").setDescription("Maximum items in the rolling window").setRequired(true).setMinValue(1).setMaxValue(100))
       .addIntegerOption(o => o.setName("seconds").setDescription("Rolling window in seconds").setRequired(true).setMinValue(1).setMaxValue(300)))
-    .addSubcommand(s => s.setName("rate-remove").setDescription("Remove a media rate limit")
+    .addSubcommand(s => s.setName("rate-remove").setDescription("Remove a content or media rate limit")
       .addChannelOption(channelOption).addStringOption(kindOption))
     .addSubcommand(s => s
       .setName("status")
@@ -180,7 +180,7 @@ export const contentGuardCommand: BotCommand = {
         .map(([id, n]) => `<#${id}>: ${n} words`)
         .join("\n") || "None";
 
-      const rates = Object.entries(cfg.rates ?? {}).flatMap(([id, values]) => Object.entries(values).map(([kind, rate]) => `<#${id}>: ${kind} — ${rate.count}/${rate.seconds}s`)).join("\n") || "None";
+      const rates = Object.entries(cfg.rates ?? {}).flatMap(([id, values]) => Object.entries(values).map(([kind, rate]) => `<#${id}>: ${kind === "all" ? "all (combined content)" : kind} — ${rate.count}/${rate.seconds}s`)).join("\n") || "None";
       const exemptions = Object.entries(cfg.exemptions ?? {}).map(([rule, e]) => `${rule}: ${e.roles.map(id => `<@&${id}>`).concat(e.channels.map(id => `<#${id}>`)).join(", ") || "None"}`).join("\n") || "None";
       await interaction.reply({
         content: (
@@ -213,13 +213,13 @@ export const contentGuardCommand: BotCommand = {
     );
 
     if (sub === "rate-set" || sub === "rate-remove") {
-      const kind = interaction.options.getString("media", true) as MediaKind;
+      const kind = interaction.options.getString("media", true) as RateKind;
       modify(interaction.guildId, cfg => {
         const rates = (cfg.rates![channel.id] ??= {});
         if (sub === "rate-remove") delete rates[kind];
         else rates[kind] = {count:interaction.options.getInteger("count",true),seconds:interaction.options.getInteger("seconds",true)};
       });
-      await interaction.reply({content:`${kind} rate limit ${sub === "rate-set" ? "configured" : "removed"} in <#${channel.id}>.`,allowedMentions:{parse:[]},ephemeral:true}); return;
+      await interaction.reply({content:`${kind === "all" ? "Combined content" : kind} rate limit ${sub === "rate-set" ? "configured" : "removed"} in <#${channel.id}>.`,allowedMentions:{parse:[]},ephemeral:true}); return;
     }
     if (sub === "gif-set") {
       const role = interaction.options.getRole("role", true);
@@ -292,6 +292,12 @@ function media(message: Message) {
   const gifEmbeds = message.embeds.filter(e => e.data.type === "gifv" ||
     [e.url,e.image?.url,e.thumbnail?.url,e.video?.url].some(u => !!u && gifUrl.test(u))).length;
   return countMedia(message.content, message.attachments.values(), message.stickers.size, gifEmbeds);
+}
+
+function combinedItems(message: Message): string[] {
+  return contentItems(message.content, message.attachments.keys(), message.stickers.keys(),
+    message.embeds.map(e => e.url ?? e.image?.url ?? e.video?.url ?? e.thumbnail?.url ?? e.data.type ?? "rich"),
+    !!message.poll, message.messageSnapshots.keys());
 }
 
 function cleanName(name: string): string {
@@ -425,13 +431,15 @@ async function inspect(message: Message<true>, previous?: Message): Promise<void
   const old = previous ? media(previous) : undefined;
   const now = Date.now();
   const accepted: {key:string;count:number}[] = [];
-  for (const kind of mediaKinds) {
+  for (const kind of rateKinds) {
     const rate = cfg.rates?.[message.channelId]?.[kind] ?? cfg.rates?.[parent]?.[kind];
-    const count = Math.max(0, counts[kind] - (old?.[kind] ?? 0));
+    const count = kind === "all"
+      ? newContentItemCount(combinedItems(message), previous ? combinedItems(previous) : [])
+      : Math.max(0, counts[kind] - (old?.[kind] ?? 0));
     if (!rate || !count || exempt(`rate-${kind}`)) continue;
     const key = `${message.guildId}:${message.channelId}:${kind}`;
     if (!limits.check(key,count,rate,now)) {
-      await removeAndNotify(message, `the channel's ${kind} limit (${rate.count} per ${rate.seconds}s) has been reached. Please try again shortly.`); return;
+      await removeAndNotify(message, `the channel's ${kind === "all" ? "combined content" : kind} limit (${rate.count} per ${rate.seconds}s) has been reached. Please try again shortly.`); return;
     }
     accepted.push({key,count});
   }
@@ -451,7 +459,7 @@ export function registerContentGuard(client: Client): void {
   client.on(Events.MessageUpdate, async (before, updated) => {
     try {
       const message = updated.partial ? await updated.fetch().catch(() => null) : updated;
-      if (message?.inGuild() && !before.partial && (before.content !== message.content || before.attachments.size !== message.attachments.size || before.stickers.size !== message.stickers.size || media(before).gif !== media(message).gif)) await inspect(message,before);
+      if (message?.inGuild() && !before.partial && (before.content !== message.content || before.attachments.size !== message.attachments.size || before.stickers.size !== message.stickers.size || media(before).gif !== media(message).gif || newContentItemCount(combinedItems(message), combinedItems(before)) > 0)) await inspect(message,before);
       else if (message?.inGuild() && before.partial && containsBigFontHeading(message.content) && !(await headingExempt(message))) await notifyBigFont(message);
     } catch (error) { console.error("[contentguard] Message edit error:",error); }
   });
