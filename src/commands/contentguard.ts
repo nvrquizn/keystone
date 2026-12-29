@@ -146,7 +146,7 @@ export const contentGuardCommand: BotCommand = {
       .addBooleanOption(o => o.setName("enabled").setDescription("True to exempt; false to remove exemption").setRequired(true)))
     .addSubcommand(s => s.setName("rate-set").setDescription("Set a shared channel-wide content or media rate limit")
       .addChannelOption(channelOption).addStringOption(kindOption)
-      .addIntegerOption(o => o.setName("count").setDescription("Maximum items in the rolling window").setRequired(true).setMinValue(1).setMaxValue(100))
+      .addIntegerOption(o => o.setName("count").setDescription("Maximum messages (all) or media items (specific type) in the rolling window").setRequired(true).setMinValue(1).setMaxValue(100))
       .addIntegerOption(o => o.setName("seconds").setDescription("Rolling window in seconds").setRequired(true).setMinValue(1).setMaxValue(300)))
     .addSubcommand(s => s.setName("rate-remove").setDescription("Remove a content or media rate limit")
       .addChannelOption(channelOption).addStringOption(kindOption))
@@ -433,13 +433,21 @@ async function inspect(message: Message<true>, previous?: Message): Promise<void
   const accepted: {key:string;count:number}[] = [];
   for (const kind of rateKinds) {
     const rate = cfg.rates?.[message.channelId]?.[kind] ?? cfg.rates?.[parent]?.[kind];
+    if (!rate || exempt(`rate-${kind}`)) continue;
+    // The combined rule limits the number of times content is sent, not the
+    // number of attachments inside one message. An edit adding or replacing
+    // content is a single send, while preview-only updates do not count.
     const count = kind === "all"
-      ? newContentItemCount(combinedItems(message), previous ? combinedItems(previous) : [])
+      ? Number(newContentItemCount(combinedItems(message), previous ? combinedItems(previous) : []) > 0)
       : Math.max(0, counts[kind] - (old?.[kind] ?? 0));
-    if (!rate || !count || exempt(`rate-${kind}`)) continue;
+    if (!count) continue;
     const key = `${message.guildId}:${message.channelId}:${kind}`;
     if (!limits.check(key,count,rate,now)) {
-      await removeAndNotify(message, `the channel's ${kind === "all" ? "combined content" : kind} limit (${rate.count} per ${rate.seconds}s) has been reached. Please try again shortly.`); return;
+      const unit = kind === "all" ? "content messages" : `${kind} items`;
+      const reason = count > rate.count
+        ? `your message adds ${count} ${unit}, exceeding the channel's limit of ${rate.count} per ${rate.seconds}s. Please send fewer items in one message.`
+        : `the channel's ${kind === "all" ? "combined content" : kind} limit (${rate.count} ${unit} per ${rate.seconds}s) has been reached. Please try again shortly.`;
+      await removeAndNotify(message, reason); return;
     }
     accepted.push({key,count});
   }
