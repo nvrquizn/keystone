@@ -41,7 +41,7 @@ function registerRecipientAlerts(client: Client, guildId: string, {userId, profi
     if (message.guildId !== guildId || !message.author || message.author.bot || message.webhookId) return;
     if (message.author.id === userId) return;
     if (!message.content || !message.guild || seen.has(message.id)) return;
-    const keywords = matchPersonalKeywords(message.content, userId, profile);
+    const keywords = matchPersonalKeywords(message.content, profile);
     if (!keywords.length) return;
     // A missing member or source permission fails closed.
     const member = message.guild.members.cache.get(userId);

@@ -20,10 +20,10 @@ test("matches one-edit and transposed distinctive names, without broad short-wor
   assert.deepEqual(matchPersonalKeywords("modern model modification modded sakura morgue more adminship modeler asking"), []);
 });
 
-test("deduplicates keyword matches within a message and recognises actual mentions", () => {
+test("deduplicates keyword matches and ignores direct Discord mentions", () => {
   const id="123456789012345678";
-  assert.deepEqual(matchPersonalKeywords(`MOD mod <@${id}> <@!${id}> <@999999999999999999>`,id), ["mod","@mention"]);
-  assert.deepEqual(matchPersonalKeywords(`<@999999999999999999>`,id), []);
+  assert.deepEqual(matchPersonalKeywords(`MOD mod <@${id}> <@!${id}> <@999999999999999999>`), ["mod"]);
+  assert.deepEqual(matchPersonalKeywords(`<@${id}> <@!${id}> <@999999999999999999>`), []);
 });
 
 test("recognises private ticket metadata without excluding general chat", () => {
@@ -33,14 +33,14 @@ test("recognises private ticket metadata without excluding general chat", () => 
   assert.equal(isTicketChannel("🐯general"),false);
 });
 
-test("T6 aliases and mentions are isolated from the original profile", () => {
+test("T6 aliases are isolated from the original profile and direct mentions are ignored", () => {
   const primary = "123456789012345678";
   const t6 = "987654321098765432";
   const content = `T6, t6BTW, T6WasHere, t6_btw, t6_was_here, T6's, Sak mod <@${primary}> <@!${t6}>`;
-  assert.deepEqual(matchPersonalKeywords(content, t6, "t6"), ["t6","t6btw","t6washere","t6_btw","t6_was_here","@mention"]);
-  assert.deepEqual(matchPersonalKeywords(content, primary), ["sak","mod","@mention"]);
-  assert.deepEqual(matchPersonalKeywords("xt6 6t6 t60 t6btw123 t6washere2 staff admin", t6, "t6"), []);
-  assert.deepEqual(matchPersonalKeywords(`<@${primary}>`, t6, "t6"), []);
+  assert.deepEqual(matchPersonalKeywords(content, "t6"), ["t6","t6btw","t6washere","t6_btw","t6_was_here"]);
+  assert.deepEqual(matchPersonalKeywords(content), ["sak","mod"]);
+  assert.deepEqual(matchPersonalKeywords("xt6 6t6 t60 t6btw123 t6washere2 staff admin", "t6"), []);
+  assert.deepEqual(matchPersonalKeywords(`<@${primary}> <@${t6}> <@!${t6}>`, "t6"), []);
 });
 
 test("recipient configuration enables independent opt-in queues without duplicates", () => {

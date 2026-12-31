@@ -41,7 +41,7 @@ function oneEditOrTranspose(a: string, b: string): boolean {
 }
 
 /** Exact whole words, plus one-character edits/transpositions for distinctive longer names. */
-export function matchPersonalKeywords(content: string, recipientId?: string, profile: PersonalAlertProfile = "primary"): string[] {
+export function matchPersonalKeywords(content: string, profile: PersonalAlertProfile = "primary"): string[] {
   const normalized = content.normalize("NFKC").toLowerCase();
   const words = normalized.match(/[\p{L}\p{N}_]+/gu) ?? [];
   const matches = new Set<string>();
@@ -51,8 +51,6 @@ export function matchPersonalKeywords(content: string, recipientId?: string, pro
     } else if (EXACT.has(word)) matches.add(word);
     else if (!NON_ALIAS_WORDS.has(word) && /^[a-z]{5,8}$/.test(word) && FUZZY.some(alias => oneEditOrTranspose(word, alias))) matches.add(word);
   }
-  if (recipientId && /^\d{17,20}$/.test(recipientId) &&
-    new RegExp(`<@!?${recipientId}>`).test(content)) matches.add("@mention");
   return [...matches];
 }
 
