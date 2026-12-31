@@ -4,6 +4,25 @@ const EXACT = new Set([
   "mod", "mods", "moderator", "moderators",
   "staff", "staffs", "staffer", "staffers",
 ]);
+const T6_EXACT = new Set(["t6", "t6btw", "t6washere", "t6_btw", "t6_washere", "t6was_here", "t6_was_here"]);
+export type PersonalAlertProfile = "primary" | "t6";
+export type PersonalAlertRecipient = { userId: string; profile: PersonalAlertProfile };
+
+export function personalAlertRecipients(env: Record<string, string | undefined>): PersonalAlertRecipient[] {
+  const candidates: [string | undefined, PersonalAlertProfile][] = [
+    [env.KEYSTONE_PERSONAL_ALERT_USER_ID, "primary"],
+    [env.KEYSTONE_PERSONAL_ALERT_T6_USER_ID, "t6"],
+  ];
+  const recipients: PersonalAlertRecipient[] = [];
+  for (const [configured, profile] of candidates) {
+    const userId = configured?.trim();
+    if (userId && /^\d{17,20}$/.test(userId) && !recipients.some(recipient => recipient.userId === userId)) {
+      recipients.push({userId, profile});
+    }
+  }
+  return recipients;
+}
+
 const FUZZY = ["sakhmet", "morghul", "morgul"];
 const NON_ALIAS_WORDS = new Set(["morgue", "morgues"]);
 
@@ -22,12 +41,14 @@ function oneEditOrTranspose(a: string, b: string): boolean {
 }
 
 /** Exact whole words, plus one-character edits/transpositions for distinctive longer names. */
-export function matchPersonalKeywords(content: string, recipientId?: string): string[] {
+export function matchPersonalKeywords(content: string, recipientId?: string, profile: PersonalAlertProfile = "primary"): string[] {
   const normalized = content.normalize("NFKC").toLowerCase();
   const words = normalized.match(/[\p{L}\p{N}_]+/gu) ?? [];
   const matches = new Set<string>();
   for (const word of words) {
-    if (EXACT.has(word)) matches.add(word);
+    if (profile === "t6") {
+      if (T6_EXACT.has(word)) matches.add(word);
+    } else if (EXACT.has(word)) matches.add(word);
     else if (!NON_ALIAS_WORDS.has(word) && /^[a-z]{5,8}$/.test(word) && FUZZY.some(alias => oneEditOrTranspose(word, alias))) matches.add(word);
   }
   if (recipientId && /^\d{17,20}$/.test(recipientId) &&

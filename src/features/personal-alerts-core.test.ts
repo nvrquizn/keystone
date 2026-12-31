@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isTicketChannel, matchPersonalKeywords } from "./personal-alerts-core.js";
+import { isTicketChannel, matchPersonalKeywords, personalAlertRecipients } from "./personal-alerts-core.js";
 
 test("matches all requested aliases and staff names as whole case-insensitive words", () => {
   assert.deepEqual(matchPersonalKeywords("Sak, Sakhmet, MORg, Morghul, Morgul; admin administrator mod moderator."),
@@ -31,4 +31,25 @@ test("recognises private ticket metadata without excluding general chat", () => 
   assert.equal(isTicketChannel("closed-123-player"),true);
   assert.equal(isTicketChannel("renamed","FERAL ticket owner:12345 status:open privacy:owner-only"),true);
   assert.equal(isTicketChannel("🐯general"),false);
+});
+
+test("T6 aliases and mentions are isolated from the original profile", () => {
+  const primary = "123456789012345678";
+  const t6 = "987654321098765432";
+  const content = `T6, t6BTW, T6WasHere, t6_btw, t6_was_here, T6's, Sak mod <@${primary}> <@!${t6}>`;
+  assert.deepEqual(matchPersonalKeywords(content, t6, "t6"), ["t6","t6btw","t6washere","t6_btw","t6_was_here","@mention"]);
+  assert.deepEqual(matchPersonalKeywords(content, primary), ["sak","mod","@mention"]);
+  assert.deepEqual(matchPersonalKeywords("xt6 6t6 t60 t6btw123 t6washere2 staff admin", t6, "t6"), []);
+  assert.deepEqual(matchPersonalKeywords(`<@${primary}>`, t6, "t6"), []);
+});
+
+test("recipient configuration enables independent opt-in queues without duplicates", () => {
+  const primary = "123456789012345678";
+  const t6 = "987654321098765432";
+  assert.deepEqual(personalAlertRecipients({KEYSTONE_PERSONAL_ALERT_USER_ID: primary, KEYSTONE_PERSONAL_ALERT_T6_USER_ID: t6}), [
+    {userId:primary, profile:"primary"}, {userId:t6, profile:"t6"},
+  ]);
+  assert.deepEqual(personalAlertRecipients({KEYSTONE_PERSONAL_ALERT_T6_USER_ID: t6}), [{userId:t6,profile:"t6"}]);
+  assert.deepEqual(personalAlertRecipients({KEYSTONE_PERSONAL_ALERT_USER_ID: primary, KEYSTONE_PERSONAL_ALERT_T6_USER_ID: primary}), [{userId:primary,profile:"primary"}]);
+  assert.deepEqual(personalAlertRecipients({KEYSTONE_PERSONAL_ALERT_USER_ID:"invalid",KEYSTONE_PERSONAL_ALERT_T6_USER_ID:""}), []);
 });

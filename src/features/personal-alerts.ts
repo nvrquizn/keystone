@@ -1,13 +1,12 @@
 import { ChannelType, EmbedBuilder, Events, PermissionFlagsBits as P, type Client, type GuildBasedChannel, type GuildMember, type Message, type PartialMessage } from "discord.js";
 import { getGuildSettings } from "../storage/settings.js";
-import { isTicketChannel, matchPersonalKeywords } from "./personal-alerts-core.js";
+import { isTicketChannel, matchPersonalKeywords, personalAlertRecipients, type PersonalAlertRecipient } from "./personal-alerts-core.js";
 
 type Alert = { messageId: string; channelId: string; author: string; url: string; content: string; keywords: string[]; at: number };
 const QUEUE_LIMIT = 5000;
 const QUEUE_TTL = 24 * 60 * 60_000;
 const DM_WINDOW = 20_000;
 const RETRY_DELAY = 5 * 60_000;
-const snowflake = /^\d{17,20}$/;
 
 function hasTicketMetadata(channel: GuildBasedChannel): boolean {
   return isTicketChannel(channel.name, "topic" in channel ? channel.topic : undefined);
@@ -26,13 +25,12 @@ function canRead(channel: GuildBasedChannel | undefined, member: GuildMember): b
 }
 
 export function registerPersonalAlerts(client: Client, guildId: string): void {
-  const userId = process.env.KEYSTONE_PERSONAL_ALERT_USER_ID?.trim();
-  if (!userId) return; // Opt-in per deployment; never hard-code a Discord user ID.
-  if (!snowflake.test(userId)) {
-    console.warn("[personal alerts] invalid configuration; feature disabled");
-    return;
+  for (const recipient of personalAlertRecipients(process.env)) {
+    registerRecipientAlerts(client, guildId, recipient);
   }
+}
 
+function registerRecipientAlerts(client: Client, guildId: string, {userId, profile}: PersonalAlertRecipient): void {
   const queue = new Map<string, Alert>();
   const seen = new Map<string, number>();
   let dropped = 0;
@@ -43,7 +41,7 @@ export function registerPersonalAlerts(client: Client, guildId: string): void {
     if (message.guildId !== guildId || !message.author || message.author.bot || message.webhookId) return;
     if (message.author.id === userId) return;
     if (!message.content || !message.guild || seen.has(message.id)) return;
-    const keywords = matchPersonalKeywords(message.content, userId);
+    const keywords = matchPersonalKeywords(message.content, userId, profile);
     if (!keywords.length) return;
     // A missing member or source permission fails closed.
     const member = message.guild.members.cache.get(userId);
@@ -63,7 +61,7 @@ export function registerPersonalAlerts(client: Client, guildId: string): void {
   async function recipient(): Promise<GuildMember | undefined> {
     const guild = client.guilds.cache.get(guildId);
     if (!guild?.available) return;
-    return guild.members.cache.get(userId!) ?? await guild.members.fetch(userId!).catch(() => undefined);
+    return guild.members.cache.get(userId) ?? await guild.members.fetch(userId).catch(() => undefined);
   }
 
   const flush = async () => {
@@ -101,7 +99,7 @@ export function registerPersonalAlerts(client: Client, guildId: string): void {
         embeds, allowedMentions:{parse:[]},
       });
       if (!firstDmDelivered) {
-        console.info("[personal alerts] first keyword DM delivered successfully");
+        console.info(`[personal alerts] ${profile}: first keyword DM delivered successfully`);
         firstDmDelivered = true;
       }
       for (const alert of batch) queue.delete(alert.messageId);
@@ -110,14 +108,14 @@ export function registerPersonalAlerts(client: Client, guildId: string): void {
       if (queue.size) nextDmAttempt = Date.now()+1500;
     } catch (error) {
       nextDmAttempt = Date.now()+RETRY_DELAY;
-      console.warn("[personal alerts] DM delivery failed; retrying later", error instanceof Error ? error.name : "unknown error");
+      console.warn(`[personal alerts] ${profile}: DM delivery failed; retrying later`, error instanceof Error ? error.name : "unknown error");
     } finally {dmRunning=false;}
   };
 
   client.once(Events.ClientReady, () => {
     void (async()=>{
       await recipient(); // Populate the member cache even if the recipient is initially offline.
-      console.info("[personal alerts] keyword DMs enabled; no scheduled public pings");
+      console.info(`[personal alerts] ${profile}: keyword DMs enabled; no scheduled public pings`);
     })().catch(error=>console.warn("[personal alerts] startup check failed",error instanceof Error?error.name:"unknown error"));
     let lastFlush=0;
     setInterval(()=>{
